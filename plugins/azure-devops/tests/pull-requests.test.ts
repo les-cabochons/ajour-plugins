@@ -389,7 +389,7 @@ describe("syncPullRequests", () => {
     expect(result.pullRequests[1]).toMatchObject({ closedAt: Date.parse("2026-10-03T00:00:00Z"), checks: "none" });
   });
 
-  it("reads only the checks of a tracked pull request that merged, not its threads or iterations", async () => {
+  it("reads only the checks and tags of a tracked pull request that merged, not its threads or iterations", async () => {
     const calls = stubFetch({
       "_apis/connectionData": connectionData,
       [ORG_PROBE]: { value: [] },
@@ -397,6 +397,7 @@ describe("syncPullRequests", () => {
       [`reviewerId=${VIEWER}`]: { value: [] },
       "_apis/git/pullrequests/9?": pullRequest(9, { status: "completed", closedDate: "2026-10-03T00:00:00Z" }),
       "_apis/policy/evaluations": { value: [] },
+      "pullRequests/9/labels": { value: [{ id: "1", name: "release", active: true }] },
     });
 
     const result = await syncPullRequests(connection({ includeTeamReviewRequests: false }), {
@@ -404,9 +405,18 @@ describe("syncPullRequests", () => {
     });
 
     expect(result.pullRequests).toMatchObject([
-      { number: 9, state: "merged", updatedAt: Date.parse("2026-10-03T00:00:00Z"), reviews: [], comments: [] },
+      {
+        number: 9,
+        state: "merged",
+        updatedAt: Date.parse("2026-10-03T00:00:00Z"),
+        reviews: [],
+        comments: [],
+        labels: [{ name: "release" }],
+      },
     ]);
-    expect(calls.filter((url) => url.includes("/pullRequests/9/"))).toEqual([]);
+    expect(calls.filter((url) => url.includes("/pullRequests/9/")).map((url) => url.split("?")[0]!.split("/pullRequests/9/")[1])).toEqual([
+      "labels",
+    ]);
     expect(calls.some((url) => url.includes(`artifactId=vstfs:///CodeReview/CodeReviewId/${PROJECT}/9`))).toBe(true);
   });
 

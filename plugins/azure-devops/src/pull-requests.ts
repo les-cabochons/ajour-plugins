@@ -812,14 +812,12 @@ async function fetchDetails(client: AzureReposClient, pullRequest: AzurePullRequ
       })
       .then((page) => page.value)
       .catch(() => undefined),
-    // Tags are optional facts too: Deck lists and filters by them. A merged
-    // pull request, read only for its checks, goes without.
-    merged
-      ? undefined
-      : client
-          .get<{ value: { name: string; active?: boolean }[] }>(`${base}/labels`, { "api-version": API_VERSION })
-          .then((page) => page.value)
-          .catch(() => undefined),
+    // Tags are optional facts too: Deck lists and filters by them, merged
+    // pull requests included, as GitHub's keep their labels.
+    client
+      .get<{ value: { name: string; active?: boolean }[] }>(`${base}/labels`, { "api-version": API_VERSION })
+      .then((page) => page.value)
+      .catch(() => undefined),
   ]);
   return {
     threads: threads.value,

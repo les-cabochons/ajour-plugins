@@ -317,6 +317,8 @@ export interface PullRequestDetails {
   iterations: AzureIteration[];
   /** Absent when the policy evaluations could not be read. */
   evaluations?: AzurePolicyEvaluation[];
+  /** The pull request's tags. Absent when they could not be read. */
+  labels?: { name: string; active?: boolean }[];
 }
 
 export interface Viewer {
@@ -674,7 +676,18 @@ export function toPullRequestFacts(
     checks: checkState(details.evaluations),
     mergeability: mergeability(pullRequest.mergeStatus),
     approvals: toApprovals(pullRequest, context),
+    ...(details.labels ? { labels: toLabels(details.labels) } : {}),
   };
+}
+
+/** Azure DevOps tags, the active ones, as Ajour takes labels: no color, 100 names of 200 characters. */
+export function toLabels(tags: { name: string; active?: boolean }[]) {
+  return tags
+    .flatMap((tag) => {
+      const name = tag.name.trim().slice(0, 200);
+      return tag.active === false || !name ? [] : [{ name }];
+    })
+    .slice(0, 100);
 }
 
 async function fetchViewerTeams(client: AzureReposClient): Promise<Set<string>> {
@@ -788,7 +801,7 @@ async function fetchDetails(client: AzureReposClient, pullRequest: AzurePullRequ
   const base = `/${encodeURIComponent(project.id)}/_apis/git/repositories/${encodeURIComponent(repositoryId)}/pullRequests/${pullRequest.pullRequestId}`;
   const artifactId = `vstfs:///CodeReview/CodeReviewId/${project.id}/${pullRequest.pullRequestId}`;
   const merged = pullRequest.status === "completed";
-  const [threads, iterations, evaluations] = await Promise.all([
+  const [threads, iterations, evaluations, labels] = await Promise.all([
     merged ? { value: [] } : client.get<{ value: AzureThread[] }>(`${base}/threads`, { "api-version": API_VERSION }),
     merged ? { value: [] } : client.get<{ value: AzureIteration[] }>(`${base}/iterations`, { "api-version": API_VERSION }),
     // Checks are optional facts: without policy access they read as none.
@@ -799,8 +812,21 @@ async function fetchDetails(client: AzureReposClient, pullRequest: AzurePullRequ
       })
       .then((page) => page.value)
       .catch(() => undefined),
+    // Tags are optional facts too: Deck lists and filters by them. A merged
+    // pull request, read only for its checks, goes without.
+    merged
+      ? undefined
+      : client
+          .get<{ value: { name: string; active?: boolean }[] }>(`${base}/labels`, { "api-version": API_VERSION })
+          .then((page) => page.value)
+          .catch(() => undefined),
   ]);
-  return { threads: threads.value, iterations: iterations.value, ...(evaluations ? { evaluations } : {}) };
+  return {
+    threads: threads.value,
+    iterations: iterations.value,
+    ...(evaluations ? { evaluations } : {}),
+    ...(labels ? { labels } : {}),
+  };
 }
 
 async function mapConcurrently<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>) {

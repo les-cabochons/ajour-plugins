@@ -131,6 +131,29 @@ describe("GitHub plugin", () => {
     expect(result.pullRequests[0]?.reviews).toEqual([{ id: "r", verdict: "commented", submittedAt: Date.parse("2026-10-02T10:00:00Z"), author: expect.objectContaining({ login: "alice" }), mentionsViewer: true }]);
   });
 
+  it("reports the labels and the lines added and removed, for Deck's list", async () => {
+    const pr = pullRequest({
+      additions: 214,
+      deletions: 38,
+      labels: { nodes: [{ name: "security", color: "D73A4A" }, { name: " needs design ", color: "not-a-color" }, { name: "  ", color: "ffffff" }] },
+    });
+    const { calls } = stubGitHub((call) => call.query.includes("search(") ? searchResult([pr]) : call.query.includes("organizations") ? { viewer: { organizations: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } : { viewer });
+    const result = await syncPullRequests(connection, { tracked: [] });
+    expect(result.pullRequests[0]).toMatchObject({
+      additions: 214,
+      deletions: 38,
+      labels: [{ name: "security", color: "d73a4a" }, { name: "needs design" }],
+    });
+    expect(calls.find((call) => call.query.includes("search("))?.query).toContain("labels(first: 20) { nodes { name color } }");
+  });
+
+  it("leaves labels and size out when GitHub's answer has none", async () => {
+    stubGitHub((call) => call.query.includes("search(") ? searchResult([pullRequest()]) : call.query.includes("organizations") ? { viewer: { organizations: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } : { viewer });
+    const result = await syncPullRequests(connection, { tracked: [] });
+    expect(result.pullRequests[0]).not.toHaveProperty("labels");
+    expect(result.pullRequests[0]).not.toHaveProperty("additions");
+  });
+
   it.each(["push", "force_push"])("attributes a %s to the pusher and actual push time on a fork branch", async (activity_type) => {
     const pr = pullRequest({ reviews: { nodes: [{ id: "r", state: "CHANGES_REQUESTED", submittedAt: "2026-10-01T13:00:00Z", author: viewer }] } });
     const activities = [

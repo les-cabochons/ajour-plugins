@@ -401,6 +401,11 @@
       },
       {
         "method": "GET",
+        "path": "/*/_apis/git/repositories/*/pullRequests/*/labels",
+        "access": "pullRequests"
+      },
+      {
+        "method": "GET",
         "path": "/*/_apis/git/repositories/*/pullRequests/*/iterations/*/changes",
         "access": "pullRequests"
       },
@@ -623,6 +628,11 @@
           },
           {
             "method": "GET",
+            "path": "/*/_apis/git/repositories/*/pullRequests/*/labels",
+            "access": "pullRequests"
+          },
+          {
+            "method": "GET",
             "path": "/*/_apis/git/repositories/*/pullRequests/*/iterations/*/changes",
             "access": "pullRequests"
           },
@@ -788,6 +798,11 @@
           {
             "method": "GET",
             "path": "/*/*/_apis/git/repositories/*/pullRequests/*/iterations",
+            "access": "pullRequests"
+          },
+          {
+            "method": "GET",
+            "path": "/*/*/_apis/git/repositories/*/pullRequests/*/labels",
             "access": "pullRequests"
           },
           {

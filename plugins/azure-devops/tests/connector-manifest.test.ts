@@ -237,6 +237,7 @@ describe("network declaration", () => {
       "PATCH /*/_apis/git/repositories/*/pullRequests/*/threads/* [reviewPullRequests]",
       "GET /*/_apis/git/repositories/*/pullRequests/*/workitems [pullRequests]",
       "GET /*/_apis/git/repositories/*/pullRequests/*/iterations [pullRequests]",
+      "GET /*/_apis/git/repositories/*/pullRequests/*/labels [pullRequests]",
       "GET /*/_apis/git/repositories/*/pullRequests/*/iterations/*/changes [pullRequests]",
       "GET /*/_apis/git/repositories/*/items [pullRequests]",
       "GET /*/_apis/git/policy/configurations [pullRequests]",

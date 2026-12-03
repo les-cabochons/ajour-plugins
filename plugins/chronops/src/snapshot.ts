@@ -70,13 +70,6 @@ function remoteId(rawId: string, what: string) {
 }
 
 /**
- * A monthly budget is a cap in hours. An annual one is money when ChronOps
- * knows the money spent, hours otherwise, so an over-budget annual project
- * with no money figures still shows its state. A project without a cap, or
- * without figures for the period, has no budget to show. ChronOps marks it
- * Unconfigured and leaves capHours null, and either is enough here.
- */
-/**
  * The first day of the report's month, YYYY-MM-DD, from the report's own
  * date rather than UTC's, as ChronOps counts its month where it runs.
  */
@@ -85,30 +78,36 @@ function monthStart(reportAt: string) {
 }
 
 /**
- * A monthly budget's figures cover the report's month, which `since`
- * tells Ajour. ChronOps gives no start for an annual period, so an annual
- * budget goes without one.
+ * Ajour's budget with its format. The vendored SDK 0.3.0 predates `format`
+ * (ajour#1007); Ajour reads it, and an older Ajour drops it.
  */
-function mapBudget(budget: ChronopsBudget, reportMonth: string): ProjectSourceBudget | undefined {
-  if (budget.status === "Unconfigured" || budget.capHours === null) return undefined;
-  const status = BUDGET_STATUS[budget.status];
-  if (budget.mode === "annual" && budget.spentBudget !== null) {
-    return {
-      unit: "money",
-      ...(budget.maxBudget !== null
-        ? { total: budget.maxBudget, remaining: budget.maxBudget - budget.spentBudget }
-        : {}),
-      consumed: budget.spentBudget,
-      status,
-    };
-  }
+type BudgetWithFormat = ProjectSourceBudget & { format?: "perTask" | "monthly" | "fixed" };
+
+/** ChronOps' tracking modes in Ajour's words. */
+const BUDGET_FORMAT: Record<ChronopsBudget["mode"], NonNullable<BudgetWithFormat["format"]>> = {
+  monthly: "monthly",
+  perTask: "perTask",
+  contract: "fixed",
+};
+
+/**
+ * A budget in hours, in its format: a monthly cap, a per-task project's
+ * forecast of the month, or a contract's hours. Its figures count from
+ * `periodStart`; before version 4, a monthly budget's from the report's
+ * month and a contract's from no given day. A project without a cap has no
+ * budget to show. ChronOps' dollars never reach Ajour (its ADR-0049).
+ */
+function mapBudget(budget: ChronopsBudget, reportMonth: string): BudgetWithFormat | undefined {
+  if (budget.capHours === null) return undefined;
+  const since = budget.periodStart ?? (budget.mode === "contract" ? undefined : reportMonth);
   return {
+    format: BUDGET_FORMAT[budget.mode],
     unit: "hours",
     total: budget.capHours,
     consumed: budget.consumedHours,
     ...(budget.remainingHours !== null ? { remaining: budget.remainingHours } : {}),
-    status,
-    ...(budget.mode === "monthly" ? { since: reportMonth } : {}),
+    status: budget.status === "Unconfigured" ? "unknown" : BUDGET_STATUS[budget.status],
+    ...(since ? { since } : {}),
   };
 }
 

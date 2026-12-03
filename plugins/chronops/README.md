@@ -38,14 +38,14 @@ The plugin maps MineHunter's answer to Ajour's generic snapshot:
 | project `code` | `remoteId` and `code`, and the link to the project in ChronOps |
 | `contractStart`, `contractEnd` | `startsOn`, `endsOn` |
 | `complete` | `complete`, and not complete when ChronOps cannot tell |
-| monthly budget | hours, `capHours` consumed and remaining |
-| annual budget | money, `maxBudget` and `spentBudget`, or hours when ChronOps has no money figures |
-| no cap (`capHours` null, status Unconfigured) | no budget |
+| budget `mode` monthly, perTask, contract | `budget.format` monthly, perTask, fixed, in hours: `capHours` (a per-task project's forecast of the month), consumed and remaining |
+| budget `status` Unconfigured | `status` unknown |
+| no cap (`capHours` null) | no budget |
 | task `id`, `assignedToMe` | `remoteId`, `assigned` |
 | task `budgetHours`, else `estimateHours` over 0 | `estimateHours`, the task's budget, as ChronOps shows it (its ADR-0047) |
 | task `workedHours` plus `workedHoursAdjustment` | `workedHours`, everyone's hours on the task, all time, never below 0. Ajour adds your hours it doesn't have yet and your own adjustment |
 | `myHours` | `myHours`, the current month only, with `me.hoursSince` the first of the report's month |
-| monthly budget period | `budget.since`, the first of the report's month; an annual budget has none, since ChronOps gives no start |
+| budget `periodStart` | `budget.since`; before version 4, the first of the report's month for a monthly budget and none for a contract |
 | `reportAt` | `asOf`, the moment the figures are from |
 | `me.workerLinked` | whether Ajour can compare your hours, with a note on linking your Workday name otherwise |
 
@@ -198,9 +198,11 @@ integration: the route has no consumer in its path, and
 `X-ChronOps-Source: ajour` only says who asks. The file here is the plugin's
 copy of MineHunter's `plugins/chronops/contract/snapshot.schema.json`. A
 change to the shape bumps its `version`, and the plugin refuses a version it
-does not know. It reads versions 2 and 3, so it works before and after
-MineHunter moves to version 3: a version 2 task has no budget of its own and
-no worked hours, so Ajour shows Workday's estimate and its own time.
+does not know. It reads versions 2, 3 and 4, so it works before and after
+MineHunter moves to version 4: a version 2 task has no budget of its own and
+no worked hours, so Ajour shows Workday's estimate and its own time, and a
+version 3 per-task project reads as monthly, with its alert amount as its
+budget.
 
 Ajour never sees the contract. The plugin maps it to Ajour's generic project
 source snapshot.
@@ -249,11 +251,15 @@ change, under `/integration`:
   snapshot gives the project.
 
 [`contract/fixture.json`](contract/fixture.json) is a valid snapshot: three
-projects, monthly, annual and one without a cap, with assigned, unassigned
+projects, monthly, contract and per task without a cap, with assigned, unassigned
 and closed tasks. The tests check it against the schema.
 
 ### Version history
 
+- Version 4. A budget's `mode` is `monthly`, `perTask` or `contract` (was
+  `annual`), a per-task project's `capHours` is its forecast of the month,
+  not its alert amount, and `periodStart` gives the first day
+  `consumedHours` covers. `maxBudget` and `spentBudget` are gone.
 - Version 2. `complete`, `capHours` and `remainingHours` became nullable,
   for what ChronOps cannot tell. `myHours` is the current month only, and
   `assignedToMe` no longer depends on the worker link.

@@ -22,12 +22,12 @@ test("the fixture validates against the snapshot schema", async () => {
   const validate = ajv.compile(schema);
 
   assert.equal(validate(fixture), true, ajv.errorsText(validate.errors, { separator: "\n" }));
-  assert.equal(fixture.version, 3);
+  assert.equal(fixture.version, 4);
   assert.equal(fixture.me.workerLinked, true);
-  // Both budget modes, a project without a cap, assigned and unassigned
+  // Every budget mode, a project without a cap, assigned and unassigned
   // tasks, a closed task, and a project whose completion is unknown.
   const modes = new Set(fixture.projects.map((project) => project.budget.mode));
-  assert.deepEqual([...modes].sort(), ["annual", "monthly"]);
+  assert.deepEqual([...modes].sort(), ["contract", "monthly", "perTask"]);
   const uncapped = fixture.projects.find((project) => project.budget.capHours === null);
   assert.equal(uncapped?.budget.status, "Unconfigured");
   assert.equal(uncapped?.budget.remainingHours, null);

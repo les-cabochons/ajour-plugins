@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseChronopsSnapshot, type ChronopsSnapshot } from "../src/chronops.ts";
+import { parseChronopsSnapshot, type ChronopsBudget, type ChronopsSnapshot } from "../src/chronops.ts";
 import { CHRONOPS_HOME_URL, HOURS_NOTE, mapChronopsSnapshot } from "../src/snapshot.ts";
 
 const fixture: ChronopsSnapshot = JSON.parse(
@@ -12,13 +12,18 @@ function withBudget(budget: Partial<ChronopsSnapshot["projects"][number]["budget
   return { ...fixture, projects: [{ ...acme!, budget: { ...acme!.budget, ...budget } }] };
 }
 
+/** A budget as versions 2 and 3 send it: `annual` for a contract, dollars always null, no period start. */
+function v3Budget({ mode, periodStart: _start, ...budget }: ChronopsBudget) {
+  return { ...budget, mode: mode === "contract" ? "annual" : "monthly", maxBudget: null, spentBudget: null };
+}
+
 describe("parseChronopsSnapshot", () => {
   it("accepts the contract fixture as is", () => {
     expect(parseChronopsSnapshot(fixture)).toEqual(fixture);
   });
 
   it("refuses a snapshot version it does not know, naming both versions", () => {
-    expect(() => parseChronopsSnapshot({ ...fixture, version: 1 })).toThrow(/version 1.*versions 2 and 3/);
+    expect(() => parseChronopsSnapshot({ ...fixture, version: 1 })).toThrow(/version 1.*versions 2, 3, 4/);
   });
 
   it("reads a version 2 snapshot, whose tasks have a phase and no budget or worked hours", () => {
@@ -28,6 +33,7 @@ describe("parseChronopsSnapshot", () => {
       version: 2,
       projects: fixture.projects.map((project) => ({
         ...project,
+        budget: v3Budget(project.budget),
         tasks: project.tasks.map(({ budgetHours: _budget, workedHours: _worked, workedHoursAdjustment: _adjustment, ...task }) => ({
           ...task,
           phase: "",
@@ -37,11 +43,20 @@ describe("parseChronopsSnapshot", () => {
     const [task] = parseChronopsSnapshot(v2).projects[0]!.tasks;
     expect(task).toEqual({ ...fixture.projects[0]!.tasks[0]!, budgetHours: null, workedHours: null, workedHoursAdjustment: 0 });
     // A version 2 task with version 3's fields, or a version 3 task with a phase, strays from its contract.
-    expect(() => parseChronopsSnapshot({ ...fixture, version: 2 })).toThrow(/tasks\[0\]\.phase/);
+    expect(() => parseChronopsSnapshot({ ...v2, projects: fixture.projects.map((project) => ({ ...project, budget: v3Budget(project.budget) })) })).toThrow(/tasks\[0\]\.phase/);
     const [acme] = fixture.projects;
     expect(() =>
       parseChronopsSnapshot({ ...fixture, projects: [{ ...acme!, tasks: [{ ...acme!.tasks[0]!, phase: "" }] }] }),
     ).toThrow(/tasks\[0\]\.phase should be left out/);
+  });
+
+  it("reads a version 3 budget in version 4's shape: annual is a contract, with no period start", () => {
+    const v3 = { ...fixture, version: 3, projects: fixture.projects.map((project) => ({ ...project, budget: v3Budget(project.budget) })) };
+    const [acme, globex] = parseChronopsSnapshot(v3).projects;
+    expect(acme!.budget).toEqual({ ...fixture.projects[0]!.budget, periodStart: null });
+    expect(globex!.budget).toMatchObject({ mode: "contract", periodStart: null });
+    // Version 4's budget in a version 3 snapshot strays from its contract.
+    expect(() => parseChronopsSnapshot({ ...fixture, version: 3 })).toThrow(/budget\.maxBudget/);
   });
 
   it("names the field that breaks the contract", () => {
@@ -110,7 +125,7 @@ describe("mapChronopsSnapshot", () => {
       complete: false,
       startsOn: "2026-01-01",
       endsOn: "2026-12-31",
-      budget: { unit: "hours", total: 40, consumed: 31.5, remaining: 8.5, status: "warning", since: "2026-10-01" },
+      budget: { format: "monthly", unit: "hours", total: 40, consumed: 31.5, remaining: 8.5, status: "warning", since: "2026-10-01" },
       tasks: [
         // The lead's budget of 10 wins over Workday's estimate of 8, and the worked hours add the lead's 1.5.
         { remoteId: "1001", name: "Billet #101 - Login", closed: false, billable: true, estimateHours: 10, assigned: true, myHours: 5.25, workedHours: 9.75 },
@@ -180,41 +195,51 @@ describe("mapChronopsSnapshot", () => {
     ).toThrow(/blank task id/);
   });
 
-  it("dates a monthly budget and the user's hours from the first of the report's month", () => {
+  it("dates a budget from the first day ChronOps gives, else a monthly one from the report's month", () => {
     // reportAt is 2026-10-31: ChronOps' month, and myHours, start on October 1.
-    const monthly = mapChronopsSnapshot(withBudget({ mode: "monthly" }));
+    const monthly = mapChronopsSnapshot(withBudget({ mode: "monthly", periodStart: "2026-11-01" }));
     expect(monthly.me).toMatchObject({ hoursSince: "2026-10-01" });
-    expect(monthly.projects[0]!.budget).toMatchObject({ since: "2026-10-01" });
+    expect(monthly.projects[0]!.budget).toMatchObject({ since: "2026-11-01" });
+    // Before version 4, ChronOps gives no first day.
+    const older = mapChronopsSnapshot(withBudget({ mode: "monthly", periodStart: null }));
+    expect(older.projects[0]!.budget).toMatchObject({ since: "2026-10-01" });
     // The report's own date counts, not UTC's: late on the 31st in Montreal is still October.
     const late = mapChronopsSnapshot({ ...fixture, reportAt: "2026-10-31T22:30:00-04:00" });
     expect(late.me).toMatchObject({ hoursSince: "2026-10-01" });
   });
 
-  it("leaves an annual budget undated, since ChronOps does not give the year's start", () => {
-    const annual = mapChronopsSnapshot(withBudget({ mode: "annual" }));
-    expect(annual.projects[0]!.budget).not.toHaveProperty("since");
-  });
-
-  it("says a budget's health in Ajour's words", () => {
-    const statusOf = (status: "Green" | "Yellow" | "Red") => mapChronopsSnapshot(withBudget({ status })).projects[0]!.budget?.status;
-    expect([statusOf("Green"), statusOf("Yellow"), statusOf("Red")]).toEqual(["ok", "warning", "over"]);
-  });
-
-  it("maps an annual project to a money budget when ChronOps knows the money, else to hours", () => {
-    // The fixture's annual project has no money figures, so it stays in
-    // hours and the over-budget state still shows.
+  it("maps a contract budget to a fixed one, dated only when ChronOps gives its period's start", () => {
     const [, globex] = snapshot.projects;
-    expect(globex!.budget).toEqual({ unit: "hours", total: 200, consumed: 212, remaining: -12, status: "over" });
+    expect(globex!.budget).toEqual({ format: "fixed", unit: "hours", total: 200, consumed: 212, remaining: -12, status: "over" });
+    const dated = mapChronopsSnapshot(withBudget({ mode: "contract", periodStart: "2025-10-01" }));
+    expect(dated.projects[0]!.budget).toMatchObject({ format: "fixed", since: "2025-10-01" });
+  });
 
-    const money = mapChronopsSnapshot(withBudget({ mode: "annual", maxBudget: 6000, spentBudget: 4725 }));
-    expect(money.projects[0]!.budget).toEqual({ unit: "money", total: 6000, consumed: 4725, remaining: 1275, status: "warning" });
+  it("maps a per-task project's forecast of the month to a per task budget", () => {
+    const perTask = mapChronopsSnapshot(withBudget({ mode: "perTask", capHours: 15, consumedHours: 12, remainingHours: 3, status: "Green" }));
+    expect(perTask.projects[0]!.budget).toEqual({
+      format: "perTask",
+      unit: "hours",
+      total: 15,
+      consumed: 12,
+      remaining: 3,
+      status: "ok",
+      since: "2026-10-01",
+    });
+  });
 
-    const noCap = mapChronopsSnapshot(withBudget({ mode: "annual", maxBudget: null, spentBudget: 4725 }));
-    expect(noCap.projects[0]!.budget).toEqual({ unit: "money", consumed: 4725, status: "warning" });
+  it("says a budget's health in Ajour's words, and a colour ChronOps did not give as unknown", () => {
+    const statusOf = (status: ChronopsBudget["status"]) => mapChronopsSnapshot(withBudget({ status })).projects[0]!.budget?.status;
+    expect([statusOf("Green"), statusOf("Yellow"), statusOf("Red"), statusOf("Unconfigured")]).toEqual([
+      "ok",
+      "warning",
+      "over",
+      "unknown",
+    ]);
   });
 
   it("gives no budget to a project without a cap, and maps the rest of it", () => {
-    // The fixture's third project: complete, no cap, one closed task nobody is assigned to.
+    // The fixture's third project: complete, per task with no forecast, one closed task nobody is assigned to.
     const [, , initech] = snapshot.projects;
     expect(initech).toEqual({
       remoteId: "INIT-ONB",
@@ -227,11 +252,6 @@ describe("mapChronopsSnapshot", () => {
       endsOn: "2026-06-30",
       tasks: [{ remoteId: "3001", name: "Accès et comptes", closed: true, billable: true, estimateHours: 4, assigned: false, workedHours: 3.5 }],
     });
-    // A cap without figures for the period, or a status ChronOps did not set, gives none either.
-    const unconfigured = mapChronopsSnapshot(withBudget({ status: "Unconfigured" }));
-    expect(unconfigured.projects[0]).not.toHaveProperty("budget");
-    const noCap = mapChronopsSnapshot(withBudget({ capHours: null, remainingHours: null }));
-    expect(noCap.projects[0]).not.toHaveProperty("budget");
   });
 
   it("cuts texts to Ajour's bounds, with an ellipsis", () => {

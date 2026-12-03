@@ -231,6 +231,10 @@ interface GitHubPullRequest {
   headRepository: GitHubRepositoryAddresses | null;
   isCrossRepository?: boolean;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** Absent in answers from before they were asked. */
+  labels?: { nodes: { name: string; color: string }[] };
+  additions?: number;
+  deletions?: number;
   repository: GitHubRepositoryAddresses;
   author: GitHubActor | null;
   commits: {
@@ -278,7 +282,8 @@ interface GitHubPullRequest {
 const ACTOR_FIELDS = `__typename login avatarUrl ... on User { name }`;
 
 const PULL_REQUEST_FIELDS = `
-  id number url title isDraft state createdAt updatedAt closedAt headRefOid headRefName baseRefName baseRefOid mergeable isCrossRepository
+  id number url title isDraft state createdAt updatedAt closedAt headRefOid headRefName baseRefName baseRefOid mergeable isCrossRepository additions deletions
+  labels(first: 20) { nodes { name color } }
   headRepository { nameWithOwner url sshUrl }
   repository { nameWithOwner url sshUrl }
   author { ${ACTOR_FIELDS} }
@@ -591,7 +596,21 @@ export function toPullRequestFacts(
           ? "conflicting"
           : "unknown",
     approvals: toApprovals(pullRequest),
+    // Deck lists, searches and filters by them.
+    ...(pullRequest.labels ? { labels: toLabels(pullRequest.labels.nodes) } : {}),
+    ...(pullRequest.additions !== undefined && pullRequest.deletions !== undefined
+      ? { additions: pullRequest.additions, deletions: pullRequest.deletions }
+      : {}),
   };
+}
+
+/** GitHub's labels, trimmed to what Ajour accepts: 100 names of 200 characters, six-digit colors. */
+function toLabels(nodes: { name: string; color: string }[]) {
+  return nodes.flatMap((label) => {
+    const name = label.name.trim().slice(0, 200);
+    if (!name) return [];
+    return [{ name, ...(/^[0-9a-f]{6}$/i.test(label.color) ? { color: label.color.toLowerCase() } : {}) }];
+  }).slice(0, 100);
 }
 
 export async function fetchViewer(client: GitHubClient) {

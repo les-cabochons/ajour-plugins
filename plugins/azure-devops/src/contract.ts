@@ -288,6 +288,11 @@ export interface CodeHostPullRequestFacts extends CodeHostPullRequestRef {
   mergeability: "mergeable" | "conflicting" | "unknown";
   /** Each reviewer's current vote, one per reviewer, at most 100. */
   approvals?: CodeHostApproval[];
+  /** The pull request's labels (Azure DevOps tags), at most 100. */
+  labels?: { name: string; color?: string }[];
+  /** The lines it adds and removes. Azure DevOps doesn't count them. */
+  additions?: number;
+  deletions?: number;
 }
 
 export interface CodeHostSyncRequest {

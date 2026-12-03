@@ -397,7 +397,7 @@ describe("the requests each operation sends", () => {
     );
   });
 
-  it("syncs pull requests: viewer, teams, the searches, then each one's threads, iterations and checks", async () => {
+  it("syncs pull requests: viewer, teams, the searches, then each one's threads, iterations, checks and tags", async () => {
     const fake = install();
 
     const result = await plugin.syncPullRequests!(connection(), {
@@ -452,6 +452,7 @@ describe("the requests each operation sends", () => {
           "api-version": "7.1-preview.1",
         },
       ],
+      [`GET ${details}/labels`, v71],
     ]);
   });
 });

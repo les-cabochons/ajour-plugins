@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getFileContent, getPullRequestContent } from "../src/plugin.ts";
+import { getFileContent, getFileContents, getPullRequestContent } from "../src/plugin.ts";
 import { label, pluginConnection, READ_ONLY_ACCESS, serveFixture } from "./support/azure-ajour.ts";
 import {
   BASE_1,
@@ -369,5 +369,56 @@ describe("getFileContent", () => {
     await expect(
       getFileContent(readOnly, { repository: ref.repository, sha: HEAD_1, path: "src/limits.ts" }),
     ).rejects.toThrow(/"pullRequests"/);
+  });
+});
+
+describe("getFileContents (les-cabochons/ajour#1008)", () => {
+  it("reads each version as getFileContent does, in the order asked", async () => {
+    const { requests } = serveFixture(createAzureFixture(ORGANIZATION));
+
+    await expect(
+      getFileContents(connection, {
+        repository: ref.repository,
+        files: [
+          { sha: HEAD_1, path: "src/limits.ts" },
+          { sha: BASE_1, path: "docs/read me.md" },
+          { sha: HEAD_1, path: "assets/logo.png" },
+          { sha: HEAD_1, path: "src/old.ts" },
+        ],
+      }),
+    ).resolves.toEqual({
+      files: [
+        { kind: "text", content: LIMITS_HEAD_1 },
+        { kind: "text", content: "# Read me\n" },
+        { kind: "binary" },
+        { kind: "missing" },
+      ],
+    });
+    expect(requests).toHaveLength(4);
+  });
+
+  it("leaves unread, without a request, what would take the answer past 3,000,000 characters", async () => {
+    const fixture = createAzureFixture(ORGANIZATION);
+    for (const name of ["a", "b", "c", "d"]) fixture.files.set(`${HEAD_1}:src/${name}.ts`, "x".repeat(1_200_000));
+    const { requests } = serveFixture(fixture);
+
+    const read = await getFileContents(connection, {
+      repository: ref.repository,
+      files: ["a", "b", "c", "d"].map((name) => ({ sha: HEAD_1, path: `src/${name}.ts` })),
+    });
+
+    expect(read.files.map((file) => file.kind)).toEqual(["text", "text", "unread", "unread"]);
+    expect(requests.length).toBeLessThan(5);
+  });
+
+  it("fails with Azure DevOps's message when it can't read the repository", async () => {
+    serveFixture(createAzureFixture(ORGANIZATION));
+
+    await expect(
+      getFileContents(connection, {
+        repository: "Fabrikam Web/web app",
+        files: [{ sha: HEAD_1, path: "src/limits.ts" }],
+      }),
+    ).rejects.toThrow("Azure DevOps request failed (404): TF401019");
   });
 });

@@ -37,7 +37,7 @@ import {
   fetchViewer,
   syncPullRequests as syncAzurePullRequests,
 } from "./pull-requests.ts";
-import { readFileAtCommit, readPullRequestFiles } from "./pull-request-content.ts";
+import { readFileAtCommit, readFilesAtCommits, readPullRequestFiles } from "./pull-request-content.ts";
 import { readChecks, readConversation, readLinkedTickets } from "./pull-request-review.ts";
 import { readVersions } from "./pull-request-versions.ts";
 import {
@@ -416,6 +416,12 @@ export const getFileContent: NonNullable<PluginModule["getFileContent"]> = async
   connection,
   request,
 ) => await readFileAtCommit(buildPullRequestConfig(connection), request);
+
+/** Up to 50 files' text at their commits, in one run, for Deck to open a pull request at once. */
+export const getFileContents: NonNullable<PluginModule["getFileContents"]> = async (
+  connection,
+  request,
+) => await readFilesAtCommits(buildPullRequestConfig(connection), request);
 
 /** The description, timeline and code threads, for Deck's review page. */
 export const getPullRequestConversation: NonNullable<

@@ -4,7 +4,7 @@ import { buildGitHubConfig } from "./config.ts";
 import { readIssueDescription, writeIssueDescription } from "./description-source.ts";
 import { fetchViewer, GitHubClient, syncPullRequests as syncGitHubPullRequests } from "./github.ts";
 import { listIssueSettleStates, syncIssues, writeIssueSettle } from "./issues.ts";
-import { readFileAtCommit, readPullRequestFiles } from "./pull-request-content.ts";
+import { readFileAtCommit, readFilesAtCommits, readPullRequestFiles } from "./pull-request-content.ts";
 import { readChecks, readConversation, readLinkedTickets } from "./pull-request-review.ts";
 import { readVersions } from "./pull-request-versions.ts";
 import { mergeGitHubPullRequest, updateGitHubPullRequest } from "./pull-request-author.ts";
@@ -58,6 +58,10 @@ export const getPullRequestContent: NonNullable<PluginModule["getPullRequestCont
 /** One file's text at a commit, for Deck to build a pull request's diff. */
 export const getFileContent: NonNullable<PluginModule["getFileContent"]> = async (connection, request) =>
   await readFileAtCommit(new GitHubClient(connection.id), request);
+
+/** Up to 50 files' text at their commits, in a few GraphQL queries, for Deck to open a pull request at once. */
+export const getFileContents: NonNullable<PluginModule["getFileContents"]> = async (connection, request) =>
+  await readFilesAtCommits(new GitHubClient(connection.id), request);
 
 /** The description, timeline, review threads and viewed files, for Deck's review page. */
 export const getPullRequestConversation: NonNullable<PluginModule["getPullRequestConversation"]> = async (

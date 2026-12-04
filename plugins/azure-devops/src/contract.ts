@@ -339,6 +339,21 @@ export type CodeHostFileContentResult =
   | { kind: "binary" }
   | { kind: "missing" };
 
+/** At most 50 file versions, read in one operation (les-cabochons/ajour#1008). */
+export interface CodeHostFileContentsRequest {
+  repository: string;
+  files: { sha: string; path: string }[];
+}
+
+/**
+ * One answer per version asked for, in the same order. `unread` is a version
+ * the plugin didn't read, as one past what an answer may hold: Ajour reads it
+ * alone, with `getFileContent`.
+ */
+export interface CodeHostFileContentsResult {
+  files: (CodeHostFileContentResult | { kind: "unread" })[];
+}
+
 /** One reviewer's current vote. `rejected` is Azure DevOps's Reject; `none` is asked, with no vote yet. */
 export type CodeHostApprovalVote = "approved" | "changes_requested" | "rejected" | "none";
 

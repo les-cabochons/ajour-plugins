@@ -76,6 +76,10 @@ result, which `azure-devops` answers when new commits held back a vote after
 the threads posted. That pack also brings the chat's writes of #961: the
 optional `url` on `submitReview`, `postComment` and `replyToThread` results,
 and `deleteComment`.
+It was then packed from the `perf/speed-pr-fetch` branch of
+`les-cabochons/ajour` (les-cabochons/ajour#1009, #1008) at `10df5145`, on
+origin/main `837a4d38`, for `getFileContents`: up to 50 file versions read in
+one operation, each answered as `getFileContent` answers it or `unread`.
 
 The SDK is not on npm yet. Plugins install it as a
 `file:../../vendor/ajour-plugin-sdk-<version>.tgz` dev dependency.

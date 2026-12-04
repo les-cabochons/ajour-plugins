@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getFileContent, getPullRequestContent } from "../src/plugin.ts";
-import { installAjour, json, pluginConnection, type SeenRequest } from "./support/github-ajour.ts";
+import { getFileContent, getFileContents, getPullRequestContent } from "../src/plugin.ts";
+import { installAjour, json, pluginConnection, stubGitHub, type GraphQLCall, type SeenRequest } from "./support/github-ajour.ts";
 
 /*
  * What Deck reads to build a pull request's diff (les-cabochons/ajour#779):
@@ -275,5 +275,103 @@ describe("getFileContent", () => {
     await expect(
       getFileContent(connection, { repository: "acme/api", sha: "head-sha", path: "src/a.ts" }),
     ).rejects.toThrow("GitHub rejected the token. Check that it is valid and not expired.");
+  });
+});
+
+describe("getFileContents (les-cabochons/ajour#1008)", () => {
+  /** What GraphQL answers for each alias of a query, from its `sha:path` expression. */
+  function blobs(answer: (expression: string) => unknown) {
+    return (call: GraphQLCall) => {
+      const fields: Record<string, unknown> = {};
+      for (const [name, value] of Object.entries(call.variables)) {
+        if (name.startsWith("e")) fields[`f${name.slice(1)}`] = answer(value as string);
+      }
+      return { repository: fields };
+    };
+  }
+  const text = (content: string) => ({ isBinary: false, isTruncated: false, text: content });
+  const files = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ sha: "head-sha", path: `src/${index}.ts` }));
+
+  it("reads each version's text in GraphQL queries of 20, in the order asked", async () => {
+    const { calls, requests } = stubGitHub(blobs((expression) => text(`text of ${expression}`)));
+
+    const read = await getFileContents(connection, { repository: "acme/api", files: files(45) });
+
+    expect(read.files).toHaveLength(45);
+    expect(read.files[44]).toEqual({ kind: "text", content: "text of head-sha:src/44.ts" });
+    expect(calls.map((call) => Object.keys(call.variables).length - 2)).toEqual([20, 20, 5]);
+    expect(calls[0]?.variables).toMatchObject({ owner: "acme", name: "api", e0: "head-sha:src/0.ts" });
+    expect(requests.every((request) => request.host === "graphql")).toBe(true);
+  });
+
+  it("answers missing, binary and NUL-holding versions as getFileContent does", async () => {
+    stubGitHub(
+      blobs((expression) =>
+        expression.endsWith("gone.ts")
+          ? null
+          : expression.endsWith("logo.png")
+            ? { isBinary: true, isTruncated: false, text: null }
+            : text("a\u0000b"),
+      ),
+    );
+
+    await expect(
+      getFileContents(connection, {
+        repository: "acme/api",
+        files: [
+          { sha: "base-sha", path: "src/gone.ts" },
+          { sha: "head-sha", path: "assets/logo.png" },
+          { sha: "head-sha", path: "data/nul.bin" },
+        ],
+      }),
+    ).resolves.toEqual({ files: [{ kind: "missing" }, { kind: "binary" }, { kind: "binary" }] });
+  });
+
+  it("reads raw a text GraphQL cut, an object that isn't a blob, and a name the broker can't request", async () => {
+    const { requests } = stubGitHub(
+      blobs((expression) =>
+        expression.endsWith("long.ts") ? { isBinary: false, isTruncated: true, text: "cut" } : {},
+      ),
+      (request) => ({ status: 200, body: `raw ${request.path}` }),
+    );
+
+    await expect(
+      getFileContents(connection, {
+        repository: "acme/api",
+        files: [
+          { sha: "head-sha", path: "src/long.ts" },
+          { sha: "head-sha", path: "vendor/module" },
+          { sha: "head-sha", path: "docs/50%.md" },
+        ],
+      }),
+    ).resolves.toEqual({
+      files: [
+        { kind: "text", content: "raw /repos/acme/api/contents/src/long.ts" },
+        { kind: "text", content: "raw /repos/acme/api/contents/vendor/module" },
+        { kind: "binary" },
+      ],
+    });
+    expect(requests.filter((request) => request.host === "rest")).toHaveLength(2);
+  });
+
+  it("reads raw every version of a query GitHub refused", async () => {
+    const { requests } = stubGitHub(
+      () => new Error("Something went wrong while executing your query."),
+      () => ({ status: 200, body: "raw" }),
+    );
+
+    const read = await getFileContents(connection, { repository: "acme/api", files: files(3) });
+
+    expect(read.files).toEqual([1, 2, 3].map(() => ({ kind: "text", content: "raw" })));
+    expect(requests.filter((request) => request.host === "rest")).toHaveLength(3);
+  });
+
+  it("leaves unread what would take the answer past 3,000,000 characters, for Ajour to read alone", async () => {
+    stubGitHub(blobs(() => text("a".repeat(1_200_000))));
+
+    const read = await getFileContents(connection, { repository: "acme/api", files: files(3) });
+
+    expect(read.files.map((file) => file.kind)).toEqual(["text", "text", "unread"]);
   });
 });

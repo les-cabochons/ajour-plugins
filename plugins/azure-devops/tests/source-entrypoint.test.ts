@@ -354,6 +354,7 @@ describe("the source entrypoint", () => {
       "editItemComment",
       "getChecks",
       "getFileContent",
+      "getFileContents",
       "getLinkedTickets",
       "getPullRequestContent",
       "getPullRequestConversation",

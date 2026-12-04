@@ -86,6 +86,7 @@ test("detection says VS Code isn't installed when code is missing", async () => 
       ["claude-desktop", false],
       ["copilot", false],
       ["opencode", false],
+      ["opencode-desktop", false],
       ["codex", false],
       ["vscode", false],
     ],

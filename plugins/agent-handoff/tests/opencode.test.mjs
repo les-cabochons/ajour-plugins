@@ -612,3 +612,90 @@ test("a start whose launch Ajour cuts short, or that outlasts the start's deadli
   t.mock.timers.tick(27_000);
   await assert.rejects(pending, { code: "late", mayHaveStarted: true });
 });
+
+// OpenCode desktop (ajour#858): the same sessions, through the same commands,
+// opened in the OpenCode desktop app from opencode://session/<id>. Checked
+// on OpenCode 2.4.4 for macOS: the link opened a session that `opencode run`
+// started, since the app and the CLI use the same background service.
+const DESKTOP = "opencode-desktop";
+const appLink = (id) => `opencode://session/${id}`;
+// The ids OpenCode 2.4.4's link parser takes, in
+// packages/app/src/shell/deep-links/machine.ts. It ignores any other link.
+const APP_SESSION_ID = /^ses[A-Za-z0-9._-]+$/;
+
+test("detection answers OpenCode desktop from the same opencode --version", async () => {
+  const calls = fakeOpenCode();
+  const { tools } = await detectTools();
+  assert.deepEqual(
+    tools.find((tool) => tool.id === DESKTOP),
+    { id: DESKTOP, available: true, version: "2.3.2" },
+  );
+  assert.equal(calls.filter((c) => c.argv[0] === "opencode").length, 1);
+  fakeOpenCode({ run: refuse("executable_missing") });
+  const missing = (await detectTools()).tools;
+  assert.equal(
+    missing.find((tool) => tool.id === DESKTOP).reason,
+    "OpenCode isn't installed, or its opencode command isn't on PATH.",
+  );
+});
+
+test("the desktop tool starts the same opencode run, and Open goes to the OpenCode app", async () => {
+  const sameSession = (calls, id) =>
+    calls.map((c) => ({
+      ...c,
+      argv: c.argv.map((arg) => (arg === id ? "<session>" : arg)),
+    }));
+  const terminalCalls = fakeOpenCode();
+  const terminal = await startHandoff(startRequest());
+  const calls = fakeOpenCode();
+  const result = await startHandoff({ ...startRequest(), tool: DESKTOP });
+  assert.deepEqual(
+    sameSession(calls, result.threadId),
+    sameSession(terminalCalls, terminal.threadId),
+  );
+  assert.match(result.threadId, APP_SESSION_ID);
+  assert.equal(result.link, appLink(result.threadId));
+  assert.equal(terminal.link, undefined);
+  // Ajour opens the link; the terminal stays the resume command.
+  assert.deepEqual(result.resume, {
+    command: "opencode-open",
+    args: { session: result.threadId, folder: FOLDER },
+  });
+});
+
+test("a desktop listing links each session to the OpenCode app", async () => {
+  fakeOpenCode();
+  const sessions = recorded("sessions.json");
+  const list = (tool) =>
+    listThreads({ tool, folder: { id: FOLDER }, limit: 50 });
+  const { threads } = await list(DESKTOP);
+  assert.deepEqual(
+    threads.map((t) => t.link),
+    sessions.map((s) => appLink(s.id)),
+  );
+  const terminal = await list("opencode");
+  assert.deepEqual(
+    threads.map(({ link, ...rest }) => rest),
+    terminal.threads,
+  );
+});
+
+test("the desktop tool reads and closes sessions as OpenCode does", async () => {
+  fakeOpenCode({ sessions: { [SUCCEEDED.id]: SUCCEEDED } });
+  assert.deepEqual(
+    await readHandoffStates({ tool: DESKTOP, handoffs: [handoff(SUCCEEDED)] }),
+    await read(handoff(SUCCEEDED)),
+  );
+  const calls = closingOpenCode();
+  assert.deepEqual(
+    await closeThread({ tool: DESKTOP, handoff: handoff(SUCCEEDED) }),
+    {},
+  );
+  assert.deepEqual(
+    calls.map((c) => c.argv.slice(1, 3)),
+    [
+      ["api", "session.interrupt"],
+      ["session", "delete"],
+    ],
+  );
+});

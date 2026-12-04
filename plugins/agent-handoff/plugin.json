@@ -1,9 +1,9 @@
 {
   "id": "agent-handoff",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "apiVersion": 4,
   "displayName": "Agent handoff",
-  "description": "Hand off backlog items to T3 Code, Claude Code, Claude Code desktop, Copilot CLI, OpenCode, Codex or VS Code, follow their work where the tool reports it, and close their threads where the tool can.",
+  "description": "Hand off backlog items to T3 Code, Claude Code, Claude Code desktop, Copilot CLI, OpenCode, OpenCode desktop, Codex or VS Code, follow their work where the tool reports it, and close their threads where the tool can.",
   "entrypoint": "src/plugin.ts",
   "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M3 5h18v12H11l-5 4v-4H3z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/></svg>",
   "capabilities": {
@@ -137,6 +137,31 @@
               "type": "text",
               "placeholder": "anthropic/claude-sonnet-4-5",
               "helpText": "A provider and model as provider/model. Leave empty for your OpenCode default."
+            },
+            {
+              "id": "agent",
+              "label": "Agent",
+              "type": "text",
+              "placeholder": "build",
+              "helpText": "An OpenCode agent, such as build or plan. Leave empty for your OpenCode default. OpenCode works without a terminal, so it can't ask you first: it skips each action the agent would ask about, such as reading a .env file, and goes on."
+            }
+          ]
+        },
+        {
+          "id": "opencode-desktop",
+          "label": "OpenCode desktop",
+          "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect width=\"24\" height=\"24\" rx=\"5.5\" fill=\"#211E1E\"/><g transform=\"translate(6.4 5) scale(.35)\"><path d=\"M24 32H8V16H24V32Z\" fill=\"#4B4646\"/><path d=\"M24 8H8V32H24V8ZM32 40H0V0H32V40Z\" fill=\"#F1ECEC\"/></g><rect x=\".5\" y=\".5\" width=\"23\" height=\"23\" rx=\"5\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".18\"/></svg>",
+          "followsState": true,
+          "listsThreads": true,
+          "hooks": false,
+          "closesThreads": "delete",
+          "settings": [
+            {
+              "id": "model",
+              "label": "Model",
+              "type": "text",
+              "placeholder": "anthropic/claude-sonnet-4-5",
+              "helpText": "A provider and model as provider/model. Leave empty for your OpenCode default. The session starts in the background, like OpenCode's, and Open shows it in the OpenCode desktop app, version 2.4.4 or later."
             },
             {
               "id": "agent",
@@ -520,6 +545,6 @@
         "timeoutSeconds": 10
       }
     ],
-    "openSchemes": ["claude", "codex", "t3code"]
+    "openSchemes": ["claude", "codex", "opencode", "t3code"]
   }
 }

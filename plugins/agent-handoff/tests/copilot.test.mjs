@@ -96,6 +96,7 @@ test("detection says Copilot CLI isn't installed when copilot is missing", async
       ["claude-desktop", false],
       ["copilot", false],
       ["opencode", false],
+      ["opencode-desktop", false],
       ["codex", false],
       ["vscode", false],
     ],

@@ -135,6 +135,7 @@ test("detection says Claude Code isn't installed when claude is missing", async 
       ["claude-desktop", false],
       ["copilot", false],
       ["opencode", false],
+      ["opencode-desktop", false],
       ["codex", false],
       ["vscode", false],
     ],

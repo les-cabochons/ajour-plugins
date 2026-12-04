@@ -31,7 +31,7 @@ const copilotStart = (extra) => [
   ...extra,
 ];
 
-test("the manifest is a handoff plugin with T3 Code, Claude Code, Claude Code desktop, Copilot CLI, OpenCode, Codex and VS Code tools", () => {
+test("the manifest is a handoff plugin with T3 Code, Claude Code, Claude Code desktop, Copilot CLI, OpenCode, OpenCode desktop, Codex and VS Code tools", () => {
   assert.equal(manifest.apiVersion, 4);
   assert.equal(manifest.entrypoint, "src/plugin.ts");
   assert.deepEqual(Object.keys(manifest.capabilities), ["handoff"]);
@@ -44,6 +44,7 @@ test("the manifest is a handoff plugin with T3 Code, Claude Code, Claude Code de
       ["claude-desktop", "Claude Code desktop", undefined],
       ["copilot", "Copilot CLI", undefined],
       ["opencode", "OpenCode", undefined],
+      ["opencode-desktop", "OpenCode desktop", undefined],
       ["codex", "Codex", undefined],
       ["vscode", "VS Code", undefined],
     ],
@@ -78,26 +79,30 @@ test("the manifest is a handoff plugin with T3 Code, Claude Code, Claude Code de
     tools[3].settings[0].options.map((option) => option.value),
     ["ask", "allow"],
   );
-  assert.deepEqual(settings(tools[4]), [
-    ["model", "text", undefined],
-    ["agent", "text", undefined],
-  ]);
-  assert.deepEqual(settings(tools[5]), [
+  // OpenCode desktop runs the same opencode run, so it takes the same settings.
+  for (const tool of [tools[4], tools[5]])
+    assert.deepEqual(settings(tool), [
+      ["model", "text", undefined],
+      ["agent", "text", undefined],
+    ]);
+  assert.deepEqual(settings(tools[6]), [
     ["open", "select", "app"],
     ["model", "text", undefined],
   ]);
   assert.deepEqual(
-    tools[5].settings[0].options.map((option) => option.value),
+    tools[6].settings[0].options.map((option) => option.value),
     ["app", "terminal"],
   );
   // code chat has no model option, and handoffs always run in agent mode.
-  assert.deepEqual(settings(tools[6]), []);
+  assert.deepEqual(settings(tools[7]), []);
   // The Claude desktop app opens a session from claude://resume?session=<id>,
-  // the Codex app a thread from codex://threads/<id>, and the T3 Code app
-  // from t3code://threads/<environment>/<thread>.
+  // the Codex app a thread from codex://threads/<id>, the OpenCode desktop
+  // app a session from opencode://session/<id>, and the T3 Code app from
+  // t3code://threads/<environment>/<thread>.
   assert.deepEqual(manifest.processes.openSchemes, [
     "claude",
     "codex",
+    "opencode",
     "t3code",
   ]);
 });
@@ -131,6 +136,7 @@ test("every tool declares the features it supports, explicitly", () => {
       ["claude-desktop", true, true, true],
       ["copilot", false, false, false],
       ["opencode", true, true, false],
+      ["opencode-desktop", true, true, false],
       ["codex", true, true, false],
       ["vscode", false, false, false],
     ],
@@ -153,7 +159,7 @@ test("only T3 Code makes its own worktree", () => {
   );
 });
 
-test("Claude Code, Claude Code desktop and Codex archive their threads, OpenCode deletes them, the others close none", () => {
+test("Claude Code, Claude Code desktop and Codex archive their threads, OpenCode and OpenCode desktop delete them, the others close none", () => {
   // Ajour #850. T3 Code's t3 command can't close a thread yet
   // (pingdotgg/t3code discussion #27428); Copilot CLI and VS Code have no
   // command that does.
@@ -168,6 +174,7 @@ test("Claude Code, Claude Code desktop and Codex archive their threads, OpenCode
       ["claude-desktop", "archive"],
       ["copilot", undefined],
       ["opencode", "delete"],
+      ["opencode-desktop", "delete"],
       ["codex", "archive"],
       ["vscode", undefined],
     ],

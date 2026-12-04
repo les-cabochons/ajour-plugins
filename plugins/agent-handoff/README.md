@@ -1,6 +1,6 @@
 # Ajour agent handoff
 
-An Ajour plugin that hands a backlog item off to a coding agent and follows its work. Its tools are [T3 Code](https://t3.codes), [Claude Code](https://code.claude.com), Claude Code desktop, [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli), [OpenCode](https://opencode.ai), [Codex](https://developers.openai.com/codex) and [VS Code](https://code.visualstudio.com). Ajour fills the prompt, title and branch, then the plugin starts a T3 Code thread with the `t3` CLI, a Claude Code background session with `claude`, which Claude Code desktop opens in the Claude desktop app, a Copilot CLI session with `copilot`, an OpenCode session with `opencode run`, a Codex thread through `codex app-server`, or a VS Code chat with `code chat`, and reads its state back where the tool reports it: working, waiting for you, ready for review, settled. Claude Code, Claude Code desktop and Codex also close a thread and keep its conversation, and OpenCode deletes one: see [Closing threads](#closing-threads).
+An Ajour plugin that hands a backlog item off to a coding agent and follows its work. Its tools are [T3 Code](https://t3.codes), [Claude Code](https://code.claude.com), Claude Code desktop, [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli), [OpenCode](https://opencode.ai), OpenCode desktop, [Codex](https://developers.openai.com/codex) and [VS Code](https://code.visualstudio.com). Ajour fills the prompt, title and branch, then the plugin starts a T3 Code thread with the `t3` CLI, a Claude Code background session with `claude`, which Claude Code desktop opens in the Claude desktop app, a Copilot CLI session with `copilot`, an OpenCode session with `opencode run`, which OpenCode desktop opens in the OpenCode desktop app, a Codex thread through `codex app-server`, or a VS Code chat with `code chat`, and reads its state back where the tool reports it: working, waiting for you, ready for review, settled. Claude Code, Claude Code desktop and Codex also close a thread and keep its conversation, and OpenCode and OpenCode desktop delete one: see [Closing threads](#closing-threads).
 
 The plugin runs only the commands it declares, through Ajour's process broker, after you approve them in Access. It has no network access and no connection of its own.
 
@@ -17,12 +17,15 @@ Each tool declares its features in `plugin.json`, and Ajour uses only those (les
 | Claude Code desktop | Yes            | Yes                            | Yes                            | Yes, see [Hooks](#hooks)         | Archives, see [Closing](#closing-threads)    |
 | Copilot CLI         | Yes            | No, see [States](#states-2)    | No                             | No                               | No                                           |
 | OpenCode            | Yes            | Yes                            | Yes                            | No                               | Deletes, see [Closing](#closing-threads)     |
+| OpenCode desktop    | Yes            | Yes                            | Yes                            | No                               | Deletes, see [Closing](#closing-threads)     |
 | Codex               | Yes            | Yes                            | Yes                            | No                               | Archives, see [Closing](#closing-threads)    |
 | VS Code             | Yes            | No, see [States](#states-5)    | No                             | No                               | No                                           |
 
 Every tool sets the first three keys, even where the value is Ajour's default (`followsState` is true and `hooks` false when absent). Ajour refuses `hooks: true` unless the plugin declares a command with a `hook-url` argument and the tool follows state. A tool that doesn't follow state gets no hook, so none of Copilot CLI's or VS Code's commands takes one. Only a tool that closes threads sets `closesThreads`: absent, Ajour only forgets its own record of a handoff.
 
 T3 Code also sets `ownWorktree` (les-cabochons/ajour#859): when Ajour's Start in is New worktree, it makes its own git worktree on the branch Ajour sends, starting from the source branch Ajour sends with it. With Main folder, Ajour sends neither and T3 Code places the thread by its own default, see [Settings](#settings) (les-cabochons/ajour#863). T3 Code can't start a thread in a folder outside its registered projects, so it can't run in a worktree Ajour makes. No other tool sets it. Ajour lists it on the plugin's page as "Makes its own worktree".
+
+0.19.0 adds [OpenCode desktop](#opencode-desktop) and the `opencode` scheme, so Ajour asks to allow the plugin's new access once. It needs the same Ajour as 0.18.0.
 
 0.18.0 needs an Ajour that includes les-cabochons/ajour#863, which sends the source branch and lets Start in decide. With an older Ajour that has #859, T3 Code makes a worktree whenever Ajour sends a branch, from main or master. 0.18.0 also opens Claude Code's trust terminal in the repository folder when the start is in a worktree, see [Trust](#trust-and-where-the-start-runs), and marks a start that may have started its tool with `mayHaveStarted`, so Ajour keeps its worktree.
 
@@ -40,7 +43,7 @@ Since 0.11.0, each tool's `iconSvg` is its own logo, drawn as a tile in its own 
 
 ## Threads you started
 
-Ajour also offers to link a thread you started yourself when its title names a backlog item's key in brackets, such as `[PAY-12] Fix login redirect` (les-cabochons/ajour#724). For that, a tool that can list its threads in one repository folder, with their titles, answers `listThreads` and sets `listsThreads` in the manifest: T3 Code, Claude Code, Claude Code desktop, OpenCode and Codex. Copilot CLI can't: 1.0.112 lists sessions only in its interactive picker (`copilot --resume`), and `copilot sessions` only imports one. So Copilot CLI leaves `listsThreads` off, and Ajour never asks it. VS Code's `code` command lists no chats either, so VS Code leaves it off too.
+Ajour also offers to link a thread you started yourself when its title names a backlog item's key in brackets, such as `[PAY-12] Fix login redirect` (les-cabochons/ajour#724). For that, a tool that can list its threads in one repository folder, with their titles, answers `listThreads` and sets `listsThreads` in the manifest: T3 Code, Claude Code, Claude Code desktop, OpenCode, OpenCode desktop and Codex. Copilot CLI can't: 1.0.112 lists sessions only in its interactive picker (`copilot --resume`), and `copilot sessions` only imports one. So Copilot CLI leaves `listsThreads` off, and Ajour never asks it. VS Code's `code` command lists no chats either, so VS Code leaves it off too.
 
 A listing answers each thread once, newest first, at most as many as Ajour asks for (it asks for 50), with what a start would have answered for that thread: the same thread id, link, resume command and native state. Open and refreshes then work on a linked thread as on one Ajour started. Ajour shows a linked thread as Unknown until its first refresh, which runs right after you link it. A listing that fails throws the reason, which Ajour keeps in the operation's event; the item gets no offer.
 
@@ -59,6 +62,7 @@ Ajour never gives the plugin a folder's path. `claude` gets it in the `--cwd` ar
 - **Claude Code.** A background job opens with `claude attach`, as a started one does. A job you resumed in a terminal reads its live state, and still attaches to the job. An interactive session has no job to attach to, and is open in its terminal already, so its thread has no resume. Once you close it, Claude Code stops listing it, and its handoff keeps its last state with how to resume it.
 - **Claude Code desktop.** Lists the folder's sessions as Claude Code does, and each background job also gets the Claude app's link. An interactive session gets none: it is open in its terminal.
 - **OpenCode.** OpenCode lists by project, which it finds from the folder's git repository, so a session started in a subfolder is listed too.
+- **OpenCode desktop.** Lists the folder's sessions as OpenCode does, and each session also gets the OpenCode desktop app's link.
 - **Codex.** A listing holds one of the plugin's two sessions for a moment. While two handoffs run, it fails with "Both of Ajour's Codex sessions are running handoffs, so Ajour can't list Codex's threads until one is free." A listing has no settings, so a linked thread opens in the Codex app, the Open setting's default. `hooks/list` reports the folder Ajour started the app-server in, since the app-server ignores `-C`. If it reports a filesystem root such as `C:\` or `/`, the listing fails rather than list the root's threads.
 
 ## Closing threads
@@ -71,7 +75,7 @@ The plugin stops the thread's work first when it runs, then closes the thread. I
 | -------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude Code, Claude Code desktop | `archive`       | `claude agents --json --all` to find the session's job, `claude stop <job>` when the job runs, then `claude rm <job>`                             | Kept. `claude rm` removes the session from `claude agents` and deletes its worktree when that is safe. `claude --resume` lists the conversation, and the Claude app still imports it. |
 | Codex                            | `archive`       | Through the app-server: `thread/read`, `turn/interrupt` when a turn runs in the handoff's own session, then `thread/archive`                        | Kept, in Codex's `archived_sessions` folder. `codex unarchive <thread>` brings it back.                                                                                          |
-| OpenCode                         | `delete`        | `opencode api session.interrupt --param sessionID=<session>`, then `opencode session delete <session>`                                             | Deleted for good, with its child sessions.                                                                                                                                       |
+| OpenCode, OpenCode desktop       | `delete`        | `opencode api session.interrupt --param sessionID=<session>`, then `opencode session delete <session>`                                             | Deleted for good, with its child sessions.                                                                                                                                       |
 
 - **Claude Code.** `claude rm` refuses a session whose worktree holds work it would lose, such as commits on no remote. The plugin passes Claude Code's whole refusal to you, after "Claude Code kept the session:", and never passes `--discard-unpushed` or `--force-remove-worktree`: push the work, or run the command Claude Code names yourself. Only a background job can be removed. A session that a terminal or the Claude app runs, even one that started as a job, fails with "Claude Code runs this session in a terminal or the Claude app, where Ajour can't stop it. Exit it there, then close it again." A job is stopped first when its state is working or blocked, or a process runs it. If `claude stop` fails, nothing is removed.
 - **Codex.** A turn that runs in the handoff's own session is interrupted through that session. The plugin then reads the thread every 250 ms, for at most 5 seconds, until the turn stopped, archives the thread, and closes the session. If Codex refuses the interrupt, nothing is archived and the session stays for the next refresh. A thread without a live session is archived through a new app-server in the folder, which takes one of the two session places: while two handoffs run, the close fails with "Both of Ajour's Codex sessions are running handoffs, so Ajour can't close this thread until one is free." Another app-server can't see a turn that runs in another Codex window, such as the Codex app, so the close doesn't stop it.
@@ -343,6 +347,22 @@ The native state keeps the last state, the label, `time.idle`, the outcome, the 
 | Agent   | Empty   | An OpenCode agent, such as `build` or `plan`. Empty uses your OpenCode default. Its permission rules decide what OpenCode would ask. |
 
 The terminal follows the same rules as Claude Code's: Windows Terminal takes only letters, digits, spaces and `. _ : \ / @ + = , ~ ( ) -` in the folder path.
+
+## OpenCode desktop
+
+OpenCode desktop starts, reads, lists and closes the same sessions as [OpenCode](#opencode), with the same commands and [states](#states-3), and opens them in the [OpenCode desktop app](https://opencode.ai/download) instead of a terminal (les-cabochons/ajour#858). Open goes to `opencode://session/<session id>`, which the app added in OpenCode 2.4.4 (anomalyco/opencode#64180). The plugin declares the `opencode` scheme for it. The handoff keeps `opencode <folder> -s <session>` as its resume command.
+
+The app uses the same background service as the `opencode` CLI, so it has every session `opencode run` starts. It looks for a link's session on its own server first, then on each other server it is connected to, so the link names no server. It takes only an id that starts with `ses`, and the plugin's ids all start with `ses_`. Unlike Claude Code desktop, a refresh stops nothing.
+
+- **The app's version.** Detection runs `opencode --version`, which reports the CLI, not the app. The app updates itself apart from the CLI, so the two can differ. An app older than 2.4.4 comes to the front on Open and opens nothing: update it.
+- **Not installed.** Whether the app is installed isn't checked: without it, Open fails.
+- **Right after a start.** `opencode run` creates the session a moment after Ajour starts it. A link opened before that finds no session; OpenCode 2.4.4 shows that it found none (anomalyco/opencode#67608). Open it again a moment later.
+
+Checked on OpenCode 2.4.4 for macOS: the link opened a finished session that an Ajour handoff started with `opencode run`, and the app was connected to the CLI's background service. A session with a run going on, Windows and Linux weren't checked.
+
+### Settings
+
+The same as [OpenCode's](#settings-4): Model and Agent.
 
 ## Codex
 

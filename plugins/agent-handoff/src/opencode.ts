@@ -9,6 +9,11 @@
 // listing runs `opencode session list` in the folder. A close interrupts the
 // session's run, then deletes the session with `opencode session delete`.
 // OpenCode 1, whose `opencode serve` had another API, isn't supported.
+//
+// Two tools share this code. OpenCode opens a session in a terminal, and
+// OpenCode desktop opens it in the OpenCode desktop app, from its
+// `opencode://session/<id>` link (ajour#858). The app uses the same
+// background service as the CLI, so it has every session the CLI starts.
 import type {
   DetectToolsResult,
   ListThreadsRequest,
@@ -57,6 +62,8 @@ import {
 } from "./shared.ts";
 
 export const OPENCODE_TOOL = "opencode";
+/** The same sessions, opened in the OpenCode desktop app instead of a terminal. */
+export const OPENCODE_DESKTOP_TOOL = "opencode-desktop";
 /** The first version the plugin was tested on. */
 export const MIN_VERSION = [2, 3, 2] as const;
 const MIN_TEXT = MIN_VERSION.join(".");
@@ -137,10 +144,15 @@ export function versionProblem(version: string): string | undefined {
   return undefined;
 }
 
-/** Whether OpenCode can take a handoff: its CLI runs, at a version Ajour supports. */
-export async function detectOpenCode(): Promise<
-  DetectToolsResult["tools"][number]
-> {
+/**
+ * Whether OpenCode can take a handoff: its CLI runs, at a version Ajour
+ * supports. Both OpenCode tools run the same CLI, so one `opencode --version`
+ * answers for both. The desktop app's version isn't checked: an app older
+ * than 2.4.4 comes to the front on Open and opens nothing.
+ */
+export async function detectOpenCode(): Promise<DetectToolsResult["tools"]> {
+  let found:
+    { available: true; version: string } | { available: false; reason: string };
   try {
     // `opencode v2.3.2`. OpenCode 1 printed `1.19.5`.
     const output = firstLine(await capture(opencode, "opencode-version", {}));
@@ -149,14 +161,14 @@ export async function detectOpenCode(): Promise<
       throw new ToolError("opencode returned no version.");
     const problem = versionProblem(version);
     if (problem) throw new ToolError(problem);
-    return { id: OPENCODE_TOOL, available: true, version };
+    found = { available: true, version };
   } catch (error) {
-    return {
-      id: OPENCODE_TOOL,
-      available: false,
-      reason: reasonOf(opencode, error),
-    };
+    found = { available: false, reason: reasonOf(opencode, error) };
   }
+  return [
+    { id: OPENCODE_TOOL, ...found },
+    { id: OPENCODE_DESKTOP_TOOL, ...found },
+  ];
 }
 
 /**
@@ -187,9 +199,29 @@ export function modelOf(value: unknown): string | undefined {
   return model;
 }
 
-/** Open attaches OpenCode's terminal interface to the session, in its folder. */
+/**
+ * Open attaches OpenCode's terminal interface to the session, in its folder.
+ * For the desktop tool, Ajour opens `appLink` instead, and keeps this as the
+ * resume command.
+ */
 function open(session: string, folder: string) {
   return { command: "opencode-open", args: { session, folder } };
+}
+
+/**
+ * The OpenCode desktop app's link for a session, which OpenCode 2.4.4 added
+ * (anomalyco/opencode#64180). The app looks for the session on its own
+ * server, then on each other server it is connected to, so the link names
+ * no server. The app ignores an id outside `ses` and letters, digits, `.`,
+ * `_` and `-`; every id the plugin passes here matched `SESSION_ID` first.
+ */
+function appLink(session: string): string {
+  return `opencode://session/${session}`;
+}
+
+/** True for the tool that opens sessions in the OpenCode desktop app. */
+function opensInApp(request: { tool: string }): boolean {
+  return request.tool === OPENCODE_DESKTOP_TOOL;
 }
 
 export async function startOpenCode(
@@ -227,6 +259,8 @@ export async function startOpenCode(
   }
   return {
     threadId: session,
+    // Ajour opens the link when there is one, else the resume command.
+    ...(opensInApp(request) ? { link: appLink(session) } : {}),
     resume: open(session, request.folder.id),
     native: { state: "working", label: "Starting", started: Date.now() },
   };
@@ -268,6 +302,7 @@ export async function listOpenCode(
     threads.push({
       threadId,
       title,
+      ...(opensInApp(request) ? { link: appLink(threadId) } : {}),
       resume: open(threadId, request.folder.id),
       native: { state: "unknown", label: LABELS.unknown },
       ...(updatedAt === undefined ? {} : { updatedAt }),

@@ -2,9 +2,10 @@
 // work: T3 Code threads through the `t3` CLI, Claude Code background
 // sessions through `claude`, opened in a terminal or in the Claude desktop
 // app, Copilot CLI sessions through `copilot`, OpenCode 2 sessions through
-// `opencode`, Codex threads through `codex app-server`, which Ajour keeps
-// running as a process session while a turn runs, and VS Code chats through
-// `code chat`. Every command runs through Ajour's process broker, as declared
+// `opencode`, opened in a terminal or in the OpenCode desktop app, Codex
+// threads through `codex app-server`, which Ajour keeps running as a process
+// session while a turn runs, and VS Code chats through `code chat`. Every
+// command runs through Ajour's process broker, as declared
 // in plugin.json's `processes` block. No tool uses a connection. Claude Code,
 // Codex and OpenCode close their threads too: the first two archive them, the
 // last deletes them.
@@ -43,6 +44,7 @@ import {
   startCopilot,
 } from "./copilot.ts";
 import {
+  OPENCODE_DESKTOP_TOOL,
   OPENCODE_TOOL,
   closeOpenCode,
   detectOpenCode,
@@ -63,6 +65,11 @@ import {
 /** Claude Code and Claude Code desktop run the same sessions. */
 function isClaude(tool: string): boolean {
   return tool === CLAUDE_TOOL || tool === CLAUDE_DESKTOP_TOOL;
+}
+
+/** OpenCode and OpenCode desktop run the same sessions. */
+function isOpenCode(tool: string): boolean {
+  return tool === OPENCODE_TOOL || tool === OPENCODE_DESKTOP_TOOL;
 }
 
 function unknownTool(id: string): never {
@@ -87,14 +94,14 @@ export async function detectTools(): Promise<DetectToolsResult> {
     detectCodex(),
     detectVsCode(),
   ]);
-  return { tools: [t3, ...claude, copilot, opencode, codex, vscode] };
+  return { tools: [t3, ...claude, copilot, ...opencode, codex, vscode] };
 }
 
 export async function startHandoff(
   ...args: HandoffArguments<StartHandoffRequest>
 ): Promise<StartHandoffResult> {
   const request = requestOf(args);
-  if (request.tool === OPENCODE_TOOL) return startOpenCode(request);
+  if (isOpenCode(request.tool)) return startOpenCode(request);
   if (request.tool === T3_TOOL) return startT3(request);
   if (isClaude(request.tool)) return startClaude(request);
   if (request.tool === COPILOT_TOOL) return startCopilot(request);
@@ -112,7 +119,7 @@ export async function readHandoffStates(
   ...args: HandoffArguments<ReadHandoffStatesRequest>
 ): Promise<ReadHandoffStatesResult> {
   const request = requestOf(args);
-  if (request.tool === OPENCODE_TOOL) return readOpenCode(request);
+  if (isOpenCode(request.tool)) return readOpenCode(request);
   if (request.tool === T3_TOOL) return readT3(request);
   if (isClaude(request.tool)) return readClaude(request);
   if (request.tool === CODEX_TOOL) return readCodex(request);
@@ -132,7 +139,7 @@ export async function listThreads(
   ...args: HandoffArguments<ListThreadsRequest>
 ): Promise<ListThreadsResult> {
   const request = requestOf(args);
-  if (request.tool === OPENCODE_TOOL) return listOpenCode(request);
+  if (isOpenCode(request.tool)) return listOpenCode(request);
   if (request.tool === T3_TOOL) return listT3(request);
   if (isClaude(request.tool)) return listClaude(request);
   if (request.tool === CODEX_TOOL) return listCodex(request);
@@ -147,7 +154,7 @@ export async function listThreads(
 /**
  * Closes one handoff's thread in its tool (ajour#850). Ajour asks only the
  * tools plugin.json marks `closesThreads`: Claude Code and Codex archive the
- * thread, OpenCode deletes it. Each stops the thread's work first. T3 Code,
+ * thread, OpenCode and OpenCode desktop delete it. Each stops the thread's work first. T3 Code,
  * Copilot CLI and VS Code have no command that closes a thread.
  */
 export async function closeThread(
@@ -156,7 +163,7 @@ export async function closeThread(
   const request = requestOf(args);
   if (isClaude(request.tool)) return closeClaude(request);
   if (request.tool === CODEX_TOOL) return closeCodex(request);
-  if (request.tool === OPENCODE_TOOL) return closeOpenCode(request);
+  if (isOpenCode(request.tool)) return closeOpenCode(request);
   if (request.tool === T3_TOOL)
     throw new Error("T3 Code's t3 command can't close a thread yet.");
   if (request.tool === COPILOT_TOOL)

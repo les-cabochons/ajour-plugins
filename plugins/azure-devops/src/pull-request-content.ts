@@ -12,6 +12,8 @@ import type {
   CodeHostContentResult,
   CodeHostFileContentRequest,
   CodeHostFileContentResult,
+  CodeHostFileContentsRequest,
+  CodeHostFileContentsResult,
 } from "./contract.ts";
 
 /*
@@ -183,4 +185,52 @@ export async function readFileAtCommit(
   // Git calls a file binary when it holds a NUL byte, which UTF-8 decodes to U+0000.
   if (file.text.includes("\u0000") || file.text.length > MAX_TEXT_LENGTH) return { kind: "binary" };
   return { kind: "text", content: file.text };
+}
+
+/**
+ * Versions of one operation read at once. Ajour runs 3 batches at once, and
+ * its broker sends at most 6 requests of a plugin at a time.
+ */
+const READS_AT_ONCE = 2;
+/**
+ * The most characters of text one answer holds. Ajour refuses an answer
+ * over 8 MB, and a character other than Latin-1 takes 2 bytes in it.
+ */
+const MAX_ANSWER_CHARACTERS = 3_000_000;
+
+/**
+ * Several versions' text, in the order asked, each read as
+ * `readFileAtCommit` reads it, in one operation (les-cabochons/ajour#1008):
+ * Azure DevOps has no request that answers several files' contents, but a
+ * pull request opens without starting a plugin run for each file. Once the
+ * texts read would take the answer past what Ajour accepts, the rest are
+ * answered `unread` without a request, and Ajour reads them alone.
+ */
+export async function readFilesAtCommits(
+  config: PullRequestConfig,
+  request: CodeHostFileContentsRequest,
+): Promise<CodeHostFileContentsResult> {
+  const files: CodeHostFileContentsResult["files"] = new Array(request.files.length);
+  let characters = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < request.files.length) {
+      const index = next++;
+      if (characters > MAX_ANSWER_CHARACTERS) {
+        files[index] = { kind: "unread" };
+        continue;
+      }
+      const read = await readFileAtCommit(config, { repository: request.repository, ...request.files[index]! });
+      if (read.kind === "text") {
+        if (characters + read.content.length > MAX_ANSWER_CHARACTERS) {
+          files[index] = { kind: "unread" };
+          continue;
+        }
+        characters += read.content.length;
+      }
+      files[index] = read;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, request.files.length) }, worker));
+  return { files };
 }

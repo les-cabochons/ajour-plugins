@@ -427,6 +427,21 @@ export type CodeHostFileContentResult =
   | { kind: "binary" }
   | { kind: "missing" };
 
+/** At most 50 file versions, read in one operation (les-cabochons/ajour#1008). */
+export interface CodeHostFileContentsRequest {
+  repository: string;
+  files: { sha: string; path: string }[];
+}
+
+/**
+ * One answer per version asked for, in the same order. `unread` is a version
+ * the plugin didn't read, as one past what an answer may hold: Ajour reads it
+ * alone, with `getFileContent`.
+ */
+export interface CodeHostFileContentsResult {
+  files: (CodeHostFileContentResult | { kind: "unread" })[];
+}
+
 // Connector capability. These types mirror packages/shared/connectors.ts in
 // les-cabochons/ajour.
 

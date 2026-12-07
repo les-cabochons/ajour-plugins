@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generatedAt": "2026-11-04T13:05:00.000Z",
   "reportAt": "2026-10-31T23:59:59.000Z",
   "me": {
@@ -17,11 +17,10 @@
       "budget": {
         "mode": "monthly",
         "capHours": 40,
-        "maxBudget": 6000,
         "consumedHours": 31.5,
-        "spentBudget": 4725,
         "remainingHours": 8.5,
-        "status": "Yellow"
+        "status": "Yellow",
+        "periodStart": "2026-10-01"
       },
       "tasks": [
         {
@@ -70,13 +69,12 @@
       "contractStart": null,
       "contractEnd": null,
       "budget": {
-        "mode": "annual",
+        "mode": "contract",
         "capHours": 200,
-        "maxBudget": null,
         "consumedHours": 212,
-        "spentBudget": null,
         "remainingHours": -12,
-        "status": "Red"
+        "status": "Red",
+        "periodStart": null
       },
       "tasks": [
         {
@@ -113,13 +111,12 @@
       "contractStart": "2026-03-01",
       "contractEnd": "2026-06-30",
       "budget": {
-        "mode": "monthly",
+        "mode": "perTask",
         "capHours": null,
-        "maxBudget": null,
         "consumedHours": 3.5,
-        "spentBudget": null,
         "remainingHours": null,
-        "status": "Unconfigured"
+        "status": "Unconfigured",
+        "periodStart": "2026-10-01"
       },
       "tasks": [
         {

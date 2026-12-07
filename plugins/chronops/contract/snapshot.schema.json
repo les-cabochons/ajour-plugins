@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/les-cabochons/ajour-plugins/plugins/chronops/contract/snapshot.schema.json",
-  "title": "ChronOps integration snapshot, version 3",
+  "$id": "https://dev.azure.com/nventive/Maintenance%20et%20Support/_git/minehunter?path=/plugins/chronops/contract/snapshot.schema.json",
+  "title": "ChronOps integration snapshot, version 4",
   "description": "What ChronOps GET /integration/snapshot returns to integrations: the caller's projects, their budget and their tasks, as ChronOps sees them. A change to this shape bumps version.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "generatedAt", "reportAt", "me", "projects"],
   "properties": {
-    "version": { "const": 3 },
+    "version": { "const": 4 },
     "generatedAt": {
       "type": "string",
       "format": "date-time",
@@ -58,21 +58,20 @@
     "budget": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["mode", "capHours", "maxBudget", "consumedHours", "spentBudget", "remainingHours", "status"],
+      "required": ["mode", "capHours", "consumedHours", "remainingHours", "status", "periodStart"],
       "properties": {
         "mode": {
-          "enum": ["monthly", "annual"],
-          "description": "The period the cap and the consumed figures cover."
+          "enum": ["monthly", "perTask", "contract"],
+          "description": "The project's tracking mode: monthly for a monthly cap of hours, perTask for a project billed per task (ADR-0042), contract for a contract budget (ADR-0048)."
         },
-        "capHours": { "type": ["number", "null"], "minimum": 0, "description": "Hours allowed for the period. Null when the project has no cap, or no figures for the current period." },
-        "maxBudget": { "type": ["number", "null"], "minimum": 0, "description": "Money allowed for the period, when ChronOps knows it." },
-        "consumedHours": { "type": "number", "minimum": 0, "description": "Hours consumed in the period, at reportAt." },
-        "spentBudget": { "type": ["number", "null"], "minimum": 0, "description": "Money spent in the period, at reportAt, when ChronOps knows it." },
-        "remainingHours": { "type": ["number", "null"], "description": "capHours minus consumedHours, negative when over. Null when capHours is null." },
+        "capHours": { "type": ["number", "null"], "minimum": 0, "description": "The budget in hours: the month's cap for monthly, the month's forecast for perTask (its adjusted hours, else its average monthly hours, never its alert amount), the contract budget at the hourly rate for contract. Null when there is none, or no figures for the period." },
+        "consumedHours": { "type": "number", "minimum": 0, "description": "Hours consumed from periodStart, at reportAt. 0 for a project with no hours this month." },
+        "remainingHours": { "type": ["number", "null"], "description": "What remains of capHours, negative when over. Null when capHours is null." },
         "status": {
           "enum": ["Green", "Yellow", "Red", "Unconfigured"],
-          "description": "ChronOps' own health colour. Unconfigured when capHours is null."
-        }
+          "description": "ChronOps' own health colour, Unconfigured when it gives none or capHours is null. A perTask project's colour reads against its monthly alert amount."
+        },
+        "periodStart": { "type": ["string", "null"], "format": "date", "description": "The first day consumedHours covers: the first of the month for monthly and perTask, the first day of the budget period for contract. Null when unknown." }
       }
     },
     "task": {

@@ -1,14 +1,14 @@
 // What MineHunter's ChronOps Forwarder answers, as contract/snapshot.schema.json
-// (version 3) and ADR-0030 describe it, and its Time Entries since its client
-// reference change. Version 2 of the snapshot is still read, so the plugin
-// works before and after MineHunter moves to version 3. This file is the
+// (version 4) and ADR-0030 describe it, and its Time Entries since its client
+// reference change. Versions 2 and 3 of the snapshot are still read, so the
+// plugin works before and after MineHunter moves to version 4. This file is the
 // plugin's reading of that contract. It holds the types, and a parser that
 // applies the schema's rules by hand (required fields, types, enums, minimums,
 // date formats, no unknown field) and refuses a body that strays from it,
 // naming the field. Ajour never sees these shapes.
 
 /** The snapshot versions this plugin reads, oldest first. A shape change bumps MineHunter's. */
-export const CHRONOPS_SNAPSHOT_VERSIONS = [2, 3] as const;
+export const CHRONOPS_SNAPSHOT_VERSIONS = [2, 3, 4] as const;
 
 /** `GET /integration/me`: the token's owner, scope and expiry. */
 export interface ChronopsMe {
@@ -86,16 +86,25 @@ export interface ChronopsProject {
 
 export type ChronopsBudgetStatus = "Green" | "Yellow" | "Red" | "Unconfigured";
 
+/**
+ * A project's budget as version 4 has it. An older version's budget reads in
+ * this shape: its `annual` is `contract`, and it has no `periodStart`.
+ */
 export interface ChronopsBudget {
-  mode: "monthly" | "annual";
-  /** Null when the project has no cap, or no figures for the current period. Status is then Unconfigured. */
+  /** ChronOps' tracking mode: a monthly cap, per task, or a contract budget. */
+  mode: "monthly" | "perTask" | "contract";
+  /**
+   * The month's cap, a per-task project's forecast of the month, or the
+   * contract's hours. Null when there is none. Before version 4, a per-task
+   * project reads as monthly, with its alert amount here.
+   */
   capHours: number | null;
-  maxBudget: number | null;
   consumedHours: number;
-  spentBudget: number | null;
-  /** capHours minus consumedHours, negative when over. Null when capHours is null. */
+  /** What remains of capHours, negative when over. Null when capHours is null. */
   remainingHours: number | null;
   status: ChronopsBudgetStatus;
+  /** The first day consumedHours covers, YYYY-MM-DD. Null when unknown, and before version 4. */
+  periodStart: string | null;
 }
 
 /**
@@ -239,18 +248,40 @@ const readTaskV2: Reader<ChronopsTask> = (value, path) => {
   return { ...task, budgetHours: null, workedHours: null, workedHoursAdjustment: 0 };
 };
 
-const readBudget = object({
-  mode: oneOf(["monthly", "annual"] as const),
+const status = oneOf(["Green", "Yellow", "Red", "Unconfigured"] as const);
+
+const readBudget: Reader<ChronopsBudget> = object({
+  mode: oneOf(["monthly", "perTask", "contract"] as const),
   capHours: nullable(nonNegative),
-  maxBudget: nullable(nonNegative),
   consumedHours: nonNegative,
-  spentBudget: nullable(nonNegative),
   remainingHours: nullable(number),
-  status: oneOf(["Green", "Yellow", "Red", "Unconfigured"] as const),
+  status,
+  periodStart: nullable(date),
 });
 
-/** A snapshot reader for one version, which only its tasks tell apart. */
-function snapshotReader(version: ChronopsSnapshot["version"], task: Reader<ChronopsTask>): Reader<ChronopsSnapshot> {
+/**
+ * A version 2 or 3 budget, in version 4's shape. Its dollars, always null
+ * since ADR-0049, are dropped.
+ */
+const readBudgetV3: Reader<ChronopsBudget> = (value, path) => {
+  const { mode, maxBudget: _max, spentBudget: _spent, ...budget } = object({
+    mode: oneOf(["monthly", "annual"] as const),
+    capHours: nullable(nonNegative),
+    maxBudget: nullable(nonNegative),
+    consumedHours: nonNegative,
+    spentBudget: nullable(nonNegative),
+    remainingHours: nullable(number),
+    status,
+  })(value, path);
+  return { ...budget, mode: mode === "annual" ? "contract" : "monthly", periodStart: null };
+};
+
+/** A snapshot reader for one version, which its tasks and budgets tell apart. */
+function snapshotReader(
+  version: ChronopsSnapshot["version"],
+  task: Reader<ChronopsTask>,
+  readBudget: Reader<ChronopsBudget>,
+): Reader<ChronopsSnapshot> {
   const readProject = object({
     code: nonEmpty,
     name: nonEmpty,
@@ -270,7 +301,11 @@ function snapshotReader(version: ChronopsSnapshot["version"], task: Reader<Chron
   });
 }
 
-const readSnapshot = { 2: snapshotReader(2, readTaskV2), 3: snapshotReader(3, readTask) };
+const readSnapshot = {
+  2: snapshotReader(2, readTaskV2, readBudgetV3),
+  3: snapshotReader(3, readTask, readBudgetV3),
+  4: snapshotReader(4, readTask, readBudget),
+};
 
 /**
  * Reads a snapshot body, refusing one of another version or a field that
@@ -279,9 +314,9 @@ const readSnapshot = { 2: snapshotReader(2, readTaskV2), 3: snapshotReader(3, re
  */
 export function parseChronopsSnapshot(value: unknown): ChronopsSnapshot {
   const version = record(value, "snapshot").version;
-  if (version !== 2 && version !== 3) {
+  if (version !== 2 && version !== 3 && version !== 4) {
     throw new ChronopsContractError(
-      `ChronOps answered snapshot version ${String(version)}, and this plugin reads versions ${CHRONOPS_SNAPSHOT_VERSIONS.join(" and ")}. Update the plugin.`,
+      `ChronOps answered snapshot version ${String(version)}, and this plugin reads versions ${CHRONOPS_SNAPSHOT_VERSIONS.join(", ")}. Update the plugin.`,
     );
   }
   return readSnapshot[version](value, "snapshot");

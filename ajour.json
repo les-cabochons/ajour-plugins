@@ -33,7 +33,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/agent-handoff#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/agent-handoff",
       "files": [
         {
@@ -97,7 +97,7 @@
       "id": "azure_devops",
       "name": "Azure DevOps",
       "description": "Sync Azure DevOps work items into Ajour's local backlog and update estimates from Ajour, and bring in your pull requests.",
-      "version": "2.15.0",
+      "version": "2.16.0",
       "pluginApiVersion": 4,
       "capabilities": [
         "connector",
@@ -123,7 +123,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/azure-devops#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/azure-devops",
       "files": [
         {
@@ -133,12 +133,12 @@
         },
         {
           "path": "package.json",
-          "sha256": "8e533b3ffdcfa2701f863b2d29d2a5f7c887911e772414493a851ed3d7b3159a",
+          "sha256": "03b41de89e7e188e25326e05a5198f97b97bfe5702331749f07ff212fffee7d4",
           "size": 1249
         },
         {
           "path": "plugin.json",
-          "sha256": "4ffbe9d97b2854ffe44e478b6a61987cfb760cad6b127a6fcf7ca752b4c915bd",
+          "sha256": "bf2204de9d8e950fdc28d44a58bbc9ba3d1a94469119fa0b972d8811c1ab1e17",
           "size": 28590
         },
         {
@@ -153,8 +153,8 @@
         },
         {
           "path": "src/contract.ts",
-          "sha256": "b7b427c14a8f39b969e98a2a3f96679a9984d269a8498066a3689f5661872560",
-          "size": 21776
+          "sha256": "590df0725eb1347a09733efadff5cab78b3fdb3dbcedc83e37e83f8ed78a1225",
+          "size": 22281
         },
         {
           "path": "src/description-patch.ts",
@@ -213,8 +213,8 @@
         },
         {
           "path": "src/plugin.ts",
-          "sha256": "6ee5ce706231e93b4b2d03eb1143ce297308b41e53a2ee1b68c9b78fb64e1682",
-          "size": 17980
+          "sha256": "c83415604eba8c5feba766acea87304f99e15270b079bb3e5748e4411facbf92",
+          "size": 18286
         },
         {
           "path": "src/priority-levels.ts",
@@ -233,8 +233,8 @@
         },
         {
           "path": "src/pull-request-content.ts",
-          "sha256": "714a584b3347532e5e1baa9ef78a405cc73ee8eb3a95e34027625dca8c6aadf7",
-          "size": 7753
+          "sha256": "a36beac09afe5238d0a4fea1309785dc859ce305df418ecf9e41050444b7d9f9",
+          "size": 9617
         },
         {
           "path": "src/pull-request-review.ts",
@@ -304,7 +304,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/chronops#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/chronops",
       "files": [
         {
@@ -373,7 +373,7 @@
       "id": "github",
       "name": "GitHub",
       "description": "Bring your GitHub issues into Ajour's backlog, and the pull requests you wrote or were asked to review.",
-      "version": "0.16.0",
+      "version": "0.17.0",
       "pluginApiVersion": 4,
       "capabilities": [
         "connector",
@@ -398,7 +398,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/github#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/github",
       "files": [
         {
@@ -408,12 +408,12 @@
         },
         {
           "path": "package.json",
-          "sha256": "b535ea9e27129c1f986a2446c3b5be0d5edb2a0f919fdbd73c0ac3726a22a284",
+          "sha256": "e4b8bb697c47491a198d52f176578349ce159ae4f2bc046ac3e3f7ddbe17b2b4",
           "size": 1179
         },
         {
           "path": "plugin.json",
-          "sha256": "84f51873eba23047c3a54ab3d876b7c6c5849b8bd03e50a4424231e8085a2e31",
+          "sha256": "46488b1cdc855596054380918fca45d5ca5469df2beb1304ac5498e8a497763d",
           "size": 7759
         },
         {
@@ -423,8 +423,8 @@
         },
         {
           "path": "src/contract.ts",
-          "sha256": "9f9796785db7d11128a947eddd55f7bf8adc48fc15f1762f46910537baa067b8",
-          "size": 17045
+          "sha256": "4d8fc86046c8c47d4d5232a786b3824f1adffde851e5961aee1b99e0b109759e",
+          "size": 17550
         },
         {
           "path": "src/description-source.ts",
@@ -448,8 +448,8 @@
         },
         {
           "path": "src/plugin.ts",
-          "sha256": "3ec2b7e7f2689d579444c4152930a374681be90de1d2725b221ceab446eb731a",
-          "size": 7445
+          "sha256": "e7c797b4c64f1ef58976dd5297de266545d3dfc9add907f82be8f1cbc0169aaf",
+          "size": 7757
         },
         {
           "path": "src/pull-request-author.ts",
@@ -458,8 +458,8 @@
         },
         {
           "path": "src/pull-request-content.ts",
-          "sha256": "597ac644de2138dd272d728f27c0421e40c36b88e480527b08c5c8f838169091",
-          "size": 5955
+          "sha256": "d7d25c37c30fff94b0b955eb3ac1c9826899b3f130cd43978fa6e80663bb494f",
+          "size": 10904
         },
         {
           "path": "src/pull-request-review.ts",
@@ -506,7 +506,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/ics#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/ics",
       "files": [
         {
@@ -594,7 +594,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/jira#readme",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/jira",
       "files": [
         {
@@ -714,7 +714,7 @@
       },
       "website": "https://docs.ajour.day/plugins/workday-agent",
       "status": "available",
-      "commit": "42b226f9db74d4b301d4744a93c9d6da7b3aa0e0",
+      "commit": "d02debf7d29a9842116d6136b8e87b34af51fbd7",
       "path": "plugins/workday-agent",
       "files": [
         {

@@ -641,3 +641,28 @@ describe("where a pull request's repository is cloned from", () => {
     expect(factsOf({}).headRef).toBe("feature/login");
   });
 });
+
+describe("whether a pull request is merging on its own", () => {
+  const factsOf = (overrides: Record<string, unknown>) =>
+    toPullRequestFacts(
+      pullRequest(8, overrides) as unknown as AzurePullRequest,
+      { threads: [], iterations: [] },
+      {
+        organizationUrl: ORG,
+        viewer: { id: "viewer", user: { login: "viewer@contoso.com", isBot: false } },
+        viewerTeams: new Set(),
+      },
+    );
+
+  it("says so while auto-complete is set", () => {
+    expect(factsOf({ autoCompleteSetBy: alice }).merging).toBe(true);
+  });
+
+  it("says not when auto-complete isn't set", () => {
+    expect(factsOf({}).merging).toBe(false);
+  });
+
+  it("says not once the pull request closed, even if Azure DevOps still names who set auto-complete", () => {
+    expect(factsOf({ status: "completed", closedDate: "2026-10-02T10:00:00Z", autoCompleteSetBy: alice }).merging).toBe(false);
+  });
+});

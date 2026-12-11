@@ -131,6 +131,8 @@ export interface CodeHostPullRequestFacts extends CodeHostPullRequestRef {
   /** The lines it adds and removes. */
   additions?: number;
   deletions?: number;
+  /** Set to merge on its own once its requirements pass: auto-merge or the merge queue. */
+  merging?: boolean;
 }
 
 export interface CodeHostSyncRequest {

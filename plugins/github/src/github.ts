@@ -235,6 +235,10 @@ interface GitHubPullRequest {
   labels?: { nodes: { name: string; color: string }[] };
   additions?: number;
   deletions?: number;
+  /** Set while auto-merge is on; absent in answers from before it was asked. */
+  autoMergeRequest?: { enabledAt: string | null } | null;
+  /** Set while the pull request waits in the merge queue. */
+  mergeQueueEntry?: { id: string } | null;
   repository: GitHubRepositoryAddresses;
   author: GitHubActor | null;
   commits: {
@@ -284,6 +288,8 @@ const ACTOR_FIELDS = `__typename login avatarUrl ... on User { name }`;
 const PULL_REQUEST_FIELDS = `
   id number url title isDraft state createdAt updatedAt closedAt headRefOid headRefName baseRefName baseRefOid mergeable isCrossRepository additions deletions
   labels(first: 20) { nodes { name color } }
+  autoMergeRequest { enabledAt }
+  mergeQueueEntry { id }
   headRepository { nameWithOwner url sshUrl }
   repository { nameWithOwner url sshUrl }
   author { ${ACTOR_FIELDS} }
@@ -600,6 +606,10 @@ export function toPullRequestFacts(
     ...(pullRequest.labels ? { labels: toLabels(pullRequest.labels.nodes) } : {}),
     ...(pullRequest.additions !== undefined && pullRequest.deletions !== undefined
       ? { additions: pullRequest.additions, deletions: pullRequest.deletions }
+      : {}),
+    // Deck tells a pull request set to merge on its own: auto-merge or the merge queue.
+    ...(pullRequest.autoMergeRequest !== undefined || pullRequest.mergeQueueEntry !== undefined
+      ? { merging: Boolean(pullRequest.autoMergeRequest || pullRequest.mergeQueueEntry) }
       : {}),
   };
 }

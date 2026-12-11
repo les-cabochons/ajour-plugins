@@ -293,6 +293,8 @@ export interface CodeHostPullRequestFacts extends CodeHostPullRequestRef {
   /** The lines it adds and removes. Azure DevOps doesn't count them. */
   additions?: number;
   deletions?: number;
+  /** Set to complete on its own once its policies pass: auto-complete. */
+  merging?: boolean;
 }
 
 export interface CodeHostSyncRequest {

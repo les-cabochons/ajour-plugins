@@ -178,12 +178,13 @@ can't read leaves the link out. The parent and all the item's children,
 through the hierarchy links, come as `contextItems` when they aren't synced
 items themselves, whatever their type, state or owner, done ones included.
 Each comes once, with its owner's display name and remaining estimate, and
-no description. A parent's own parent link is set only when that parent
-came too. The done lookups and the estimate write-back read synced items
+no description. A parent links to its own parent only when the result holds
+that one too. The done lookups and the estimate write-back read synced items
 only, and a done item that is also a parent or child comes once, as a done
-item. Children are read 200 to a batch, after the rest of the sync.
+item, with its parent link. Children are read 200 to a batch, after the rest
+of the sync.
 
-Context items never make a sync fail. Ajour refuses a sync result over
+The context never makes a sync fail. Ajour refuses a sync result over
 8 MiB, so context items fill at most 2 MiB, and never take the result past
 6 MiB: the parents first, then as many children as fit. The plugin stops
 reading children once the budget is full. A child left out still opens from
@@ -192,8 +193,8 @@ out. In a test with 200 synced items of 60 children each, with long titles,
 a context item takes about 650 bytes, so about 3,100 fit.
 
 Synced items stay flat for an Ajour that reads the older fields: `depth` 0,
-`selectable` true, done items included, and `childCount` 0. Titles are cut
-to Ajour's 240 characters. An Ajour without source items ignores
+`selectable` true, done items included, and `childCount` 0. Titles, done
+items' included, are cut to Ajour's 240 characters. An Ajour without source items ignores
 `contextItems`.
 
 ## Settle support

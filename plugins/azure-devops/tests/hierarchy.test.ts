@@ -287,6 +287,33 @@ describe("the Azure DevOps sync of every type", () => {
     ]);
   });
 
+  it("leaves a context item's parent link out when the result doesn't hold that parent", async () => {
+    // Epic 95, which the query finds but can't sync without a title → Feature 96 (Alba's) → Story 97 (mine).
+    serveFixture(
+      fixtureWith(
+        workItem(95, "Epic", {
+          "System.Title": " ",
+          "System.AssignedTo": viewer,
+        }),
+        workItem(96, "Feature", { "System.AssignedTo": alba }, { parent: 95 }),
+        workItem(
+          97,
+          "User Story",
+          { "System.AssignedTo": viewer },
+          { parent: 96 },
+        ),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(connection, []);
+
+    expect(result.items.map((item) => item.externalId)).toEqual(["97"]);
+    expect(result.contextItems).toEqual([
+      expect.objectContaining({ externalId: "96" }),
+    ]);
+    expect(result.contextItems![0]).not.toHaveProperty("parentSourceId");
+  });
+
   it("keeps an older Ajour's fields flat, and sends a done item once, as a selectable candidate", async () => {
     const fixture = fixtureWith(
       workItem(70, "User Story", { "System.AssignedTo": viewer }),
@@ -294,7 +321,11 @@ describe("the Azure DevOps sync of every type", () => {
       workItem(
         73,
         "Task",
-        { "System.State": "Closed", "System.AssignedTo": viewer },
+        {
+          "System.Title": "y".repeat(255),
+          "System.State": "Closed",
+          "System.AssignedTo": viewer,
+        },
         { parent: 70 },
       ),
       workItem(
@@ -329,6 +360,10 @@ describe("the Azure DevOps sync of every type", () => {
     expect(
       result.items.find((item) => item.externalId === "76")!.title,
     ).toHaveLength(240);
+    // Azure DevOps allows 255 characters: a done item's title is cut too, or Ajour refuses the result.
+    expect(result.items.find((item) => item.externalId === "73")).toMatchObject(
+      { title: `${"y".repeat(237)}...`, parentSourceId: sourceId(70) },
+    );
     expect(result.items.some((item) => "parentTitle" in item)).toBe(false);
     expect(result.contextItems).toEqual([]);
   });

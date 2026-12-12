@@ -56,6 +56,8 @@ export interface AzureDevOpsConnectionInput {
 }
 
 const MAX_CANDIDATE_NOTE_LENGTH = 4000;
+/** The most work items one `workitemsbatch` request takes. */
+const BATCH_SIZE = 200;
 
 /** Ajour's limits for an item's texts. */
 const MAX_TITLE_LENGTH = 240;
@@ -331,12 +333,7 @@ function clampText(value: string, max: number) {
 }
 
 function clampNote(value: string) {
-  const trimmed = value.trim();
-  if (trimmed.length <= MAX_CANDIDATE_NOTE_LENGTH) {
-    return trimmed;
-  }
-
-  return `${trimmed.slice(0, MAX_CANDIDATE_NOTE_LENGTH - 3).trimEnd()}...`;
+  return clampText(value, MAX_CANDIDATE_NOTE_LENGTH);
 }
 
 export function getProjectName(workItem: AzureWorkItem) {
@@ -785,7 +782,7 @@ async function fetchWorkItems(
   );
 
   const results = await Promise.all(
-    chunkValues(ids, 200).map(async (chunk) => {
+    chunkValues(ids, BATCH_SIZE).map(async (chunk) => {
       // Azure DevOps rejects combining `fields` with `$expand: "Relations"` for workitemsbatch.
       const [fieldResponse, relationResponse] = await Promise.all([
         requestAzureDevOps<AzureWorkItemBatchResponse>(
@@ -1270,9 +1267,10 @@ function mapWorkItemToContextItem(
  * Each candidate's direct parent and direct children that are not candidates
  * themselves, once each, whatever their type, state or owner, up to `budget`
  * bytes: the parents first, then the children. The parents came with the
- * candidates; the children are read 200 at a time, until the budget is
- * full. A parent's own parent link is set when that parent came too. A
- * child left out still opens from its parent in Azure DevOps.
+ * candidates; the children are read a batch at a time, until the budget is
+ * full. A parent links to its own parent only when the result holds that
+ * one too, as a candidate or a context item. A child left out still opens
+ * from its parent in Azure DevOps.
  */
 async function fetchContextItems(
   config: AzureDevOpsConnectionInput,
@@ -1281,22 +1279,26 @@ async function fetchContextItems(
   candidateIds: ReadonlySet<number>,
   budget: number,
 ): Promise<ConnectorContextItem[]> {
-  const known = new Map(syncContext.allItems);
+  const fetchedItems = new Map(syncContext.allItems);
   const stateInfo = new Map(syncContext.stateInfo);
-  const seen = new Set(candidateIds);
+  const queued = new Set(candidateIds);
+  const sent = new Set(candidateIds);
   const items: ConnectorContextItem[] = [];
-  const left = { parents: 0, children: 0 };
+  /** Each parent context item's own parent, linked once the result is known. */
+  const grandparents = new Map<ConnectorContextItem, number>();
+  const leftOut = { parents: 0, children: 0 };
   let bytes = 0;
-  const sourceIdOf = (id: number | null) => {
-    const workItem = id === null ? undefined : known.get(id);
+  const sourceIdOf = (id: number) => {
+    const workItem = fetchedItems.get(id);
     return workItem
       ? resolveSourceId(config, workItem, localSourceIds)
       : undefined;
   };
-  const add = (
+  /** Adds the item within the budget, counting its parent link even if it goes later. */
+  const addWithinBudget = (
     workItem: AzureWorkItem,
     parentSourceId: string | undefined,
-    kind: keyof typeof left,
+    kind: keyof typeof leftOut,
   ) => {
     const item = mapWorkItemToContextItem(
       config,
@@ -1306,43 +1308,51 @@ async function fetchContextItems(
       localSourceIds,
       parentSourceId,
     );
-    if (!item) return;
+    if (!item) return undefined;
     const size = serializedBytes(item);
     if (bytes + size > budget) {
-      left[kind] += 1;
-      return;
+      leftOut[kind] += 1;
+      return undefined;
     }
     bytes += size;
     items.push(item);
+    sent.add(workItem.id);
+    return item;
   };
 
   for (const candidate of syncContext.candidateItems) {
     const parentId = getParentId(candidate);
-    const parent = parentId === null ? undefined : known.get(parentId);
-    if (!parent || seen.has(parent.id)) continue;
-    seen.add(parent.id);
-    add(parent, sourceIdOf(getParentId(parent)), "parents");
+    const parent = parentId === null ? undefined : fetchedItems.get(parentId);
+    if (!parent || queued.has(parent.id)) continue;
+    queued.add(parent.id);
+    const grandparentId = getParentId(parent);
+    const item = addWithinBudget(
+      parent,
+      grandparentId === null ? undefined : sourceIdOf(grandparentId),
+      "parents",
+    );
+    if (item?.parentSourceId) grandparents.set(item, grandparentId!);
   }
 
   const children: { id: number; parentSourceId: string | undefined }[] = [];
   for (const candidate of syncContext.candidateItems) {
     for (const id of getChildIds(candidate)) {
-      if (seen.has(id)) continue;
-      seen.add(id);
+      if (queued.has(id)) continue;
+      queued.add(id);
       children.push({ id, parentSourceId: sourceIdOf(candidate.id) });
     }
   }
-  for (let start = 0; start < children.length; start += 200) {
-    const chunk = children.slice(start, start + 200);
+  const remainingFields = contextEstimateFields(syncContext.fields);
+  for (let start = 0; start < children.length; start += BATCH_SIZE) {
+    const batch = children.slice(start, start + BATCH_SIZE);
     if (bytes >= budget) {
-      left.children += chunk.length;
+      leftOut.children += batch.length;
       continue;
     }
-    const missing = chunk.map(({ id }) => id).filter((id) => !known.has(id));
     const fetched = await fetchWorkItems(
       config,
-      missing,
-      contextEstimateFields(syncContext.fields),
+      batch.map(({ id }) => id).filter((id) => !fetchedItems.has(id)),
+      remainingFields,
       { baseFields: CONTEXT_WORK_ITEM_FIELDS, relations: false },
     );
     for (const [id, info] of await describeWorkItemStates(
@@ -1351,21 +1361,26 @@ async function fetchContextItems(
     )) {
       stateInfo.set(id, info);
     }
-    for (const workItem of fetched) known.set(workItem.id, workItem);
-    for (const { id, parentSourceId } of chunk) {
-      const workItem = known.get(id);
-      if (workItem) add(workItem, parentSourceId, "children");
+    for (const workItem of fetched) fetchedItems.set(workItem.id, workItem);
+    for (const { id, parentSourceId } of batch) {
+      const workItem = fetchedItems.get(id);
+      if (workItem) addWithinBudget(workItem, parentSourceId, "children");
     }
   }
 
-  const leftOut = [
-    left.children ? `${left.children} child work items` : "",
-    left.parents ? `${left.parents} parent work items` : "",
+  // A parent's own parent that the result doesn't hold would link to nothing.
+  for (const [item, grandparentId] of grandparents) {
+    if (!sent.has(grandparentId)) delete item.parentSourceId;
+  }
+
+  const notes = [
+    leftOut.children ? `${leftOut.children} child work items` : "",
+    leftOut.parents ? `${leftOut.parents} parent work items` : "",
   ].filter(Boolean);
-  if (leftOut.length) {
+  if (notes.length) {
     // A sync result has no place for a notice, so the plugin's log says it.
     console.warn(
-      `The Azure DevOps sync left out ${leftOut.join(" and ")} to stay within Ajour's result limit. ` +
+      `The Azure DevOps sync left out ${notes.join(" and ")} to stay within Ajour's result limit. ` +
         "They still open from their work items in Azure DevOps.",
     );
   }
@@ -1704,8 +1719,9 @@ async function findDoneWorkItems(
   syncContext: AzureDevOpsSyncContext,
   workItems: ConnectorSyncWorkItem[],
 ): Promise<ConnectorImportCandidateInput[]> {
+  const localSourceIds = indexLocalSourceIds(config, workItems);
   const localIds = new Map<number, string>();
-  for (const [id, sourceId] of indexLocalSourceIds(config, workItems)) {
+  for (const [id, sourceId] of localSourceIds) {
     if (!syncContext.itemsBySourceId.has(sourceId)) {
       localIds.set(id, sourceId);
     }
@@ -1735,6 +1751,8 @@ async function findDoneWorkItems(
       continue;
     }
 
+    const parentId = getParentId(workItem);
+    const parent = parentId === null ? undefined : candidates.get(parentId);
     doneItems.push({
       source: "azure_devops",
       connectionId: config.id,
@@ -1743,16 +1761,24 @@ async function findDoneWorkItems(
       sourceId,
       externalId: String(id),
       sourceUrl: buildSourceUrl(config, workItem),
-      title:
-        normalizeDisplayValue(workItem.fields?.["System.Title"]) ?? `#${id}`,
+      ...(itemTexts(workItem) ?? {
+        title: clampText(
+          normalizeDisplayValue(workItem.fields?.["System.Title"]) ?? `#${id}`,
+          MAX_TITLE_LENGTH,
+        ),
+        workItemType: clampText(
+          normalizeDisplayValue(workItem.fields?.["System.WorkItemType"]) ??
+            "Work item",
+          MAX_NAME_LENGTH,
+        ),
+      }),
       projectName: getProjectName(workItem),
-      workItemType:
-        normalizeDisplayValue(workItem.fields?.["System.WorkItemType"]) ??
-        "Work item",
-      state: normalizeDisplayValue(workItem.fields?.["System.State"]),
       stateCategory: info.category,
       stateDone: true,
       labels: tagsOf(workItem.fields?.["System.Tags"]),
+      ...(parent
+        ? { parentSourceId: resolveSourceId(config, parent, localSourceIds) }
+        : {}),
       // Selectable: Ajour archives done items and never stages them, and
       // one with source items reads a not-selectable candidate as a
       // context item, which it never archives.

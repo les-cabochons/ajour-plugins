@@ -152,8 +152,8 @@ interface AzureDevOpsSyncContext {
   itemsBySourceId: Map<string, ConnectorImportCandidateInput>;
   /** The candidates' work items, in the order of `items`. */
   candidateItems: AzureWorkItem[];
-  /** How many work items the spec trees hold, done ones included: 0 without trees. */
-  specTreeItems: number;
+  /** Whether the candidates include spec trees. */
+  hasSpecTrees: boolean;
   /** Every fetched work item, open or not, with its state category: the query's and the candidates' parents. */
   allItems: Map<number, AzureWorkItem>;
   /**
@@ -634,15 +634,20 @@ function projectQueryPath(organizationUrl: string) {
 async function executeWiqlQuery(
   config: AzureDevOpsConnectionInput,
   query: string,
-  /**
-   * A changed-since sync (les-cabochons/ajour#1073): compare dates to the
-   * second, not the day, and fail rather than answer part of the list when
-   * more items changed than the query reads. It asks for one item more
-   * than it reads to tell.
-   */
-  changedSince = false,
-  /** How many ids the query may answer, when not `WIQL_TOP`. */
-  top?: number,
+  {
+    changedSince = false,
+    top,
+  }: {
+    /**
+     * A changed-since sync (les-cabochons/ajour#1073): compare dates to the
+     * second, not the day, and fail rather than answer part of the list when
+     * more items changed than the query reads. It asks for one item more
+     * than it reads to tell.
+     */
+    changedSince?: boolean;
+    /** How many ids the query may answer, when not `WIQL_TOP`. */
+    top?: number;
+  } = {},
 ): Promise<number[]> {
   const response = await requestAzureDevOps<AzureWiqlResponse>(
     config,
@@ -945,7 +950,10 @@ async function fetchWorkItems(
   return results.flat();
 }
 
-/** The work items, one batch of 200 after another, as `fetchWorkItems` reads them. */
+/**
+ * The work items with `fetchWorkItems`' fields and links, one batch of 200
+ * after another rather than all at once, so a large read never bursts.
+ */
 async function fetchWorkItemsInTurn(
   config: AzureDevOpsConnectionInput,
   ids: number[],
@@ -1267,8 +1275,7 @@ async function queryAuthoredSpecIds(
     const found = await executeWiqlQuery(
       config,
       buildAuthoredSpecsQuery(condition, after),
-      false,
-      WIQL_TOP + 1,
+      { top: WIQL_TOP + 1 },
     );
     ids.push(...found.slice(0, WIQL_TOP));
     if (found.length <= WIQL_TOP) return ids;
@@ -1294,69 +1301,83 @@ interface SpecTreeRead {
   localSourceIds: ReadonlyMap<number, string>;
 }
 
-/**
- * The spec trees in scope (les-cabochons/ajour#1077, Ajour's ADR 0036): every
- * work item under each open spec, at any depth, the specs included, read
- * whole. A spec is in scope when it is one of the user's items, the spec of
- * one (the nearest work item up its parents that is a spec), or was created
- * by the user. A hidden type stays out, with what is under it, as the sync
- * query leaves it out; so does an item that is gone or that the token can't
- * read. Any other failed read fails the sync. The spec's own parent is read
- * for context, never as part of its tree.
- *
- * The tree is read a level at a time, from each item's hierarchy links: the
- * children of a level, 200 to a batch read. Past `MAX_TREE_ITEMS` returned
- * or `MAX_TREE_READS` read, the sync fails.
- */
-async function fetchSpecTrees(
-  config: AzureDevOpsConnectionInput,
-  scope: SpecTrees,
-  read: SpecTreeRead,
-): Promise<AzureWorkItem[]> {
-  if (!anySpecRule(scope)) return [];
-  const { allItems, stateInfo } = read;
-  /** The work items read with every field a candidate takes, not a context item's only. */
-  const whole = new Set(read.baseItems.map((item) => item.id));
-  const readItems = async (ids: number[], asCandidates: boolean) => {
-    const fetched = asCandidates
-      ? await fetchWorkItemsInTurn(config, ids, read.additionalFields)
-      : await fetchWorkItemsInTurn(
-          config,
-          ids,
-          contextEstimateFields(read.fields),
-          { baseFields: CONTEXT_WORK_ITEM_FIELDS },
-        );
-    for (const [id, info] of await describeWorkItemStates(
-      read.resolver,
-      fetched,
-    )) {
-      stateInfo.set(id, info);
-    }
-    for (const item of fetched) {
-      allItems.set(item.id, item);
-      if (asCandidates) whole.add(item.id);
-    }
-  };
-  const typeOf = (item: AzureWorkItem) =>
-    normalizeDisplayValue(item.fields?.["System.WorkItemType"]) ?? "";
-  const factsOf = (item: AzureWorkItem): SpecFacts => ({
+/** A work item's type, trimmed; empty without one. */
+function workItemTypeOf(item: AzureWorkItem) {
+  return normalizeDisplayValue(item.fields?.["System.WorkItemType"]) ?? "";
+}
+
+/** What a spec rule reads of a work item. */
+function specFactsOf(item: AzureWorkItem): SpecFacts {
+  return {
     project: getProjectName(item) ?? "",
-    type: typeOf(item),
+    type: workItemTypeOf(item),
     labels: tagsOf(item.fields?.["System.Tags"]).map((tag) => tag.name),
     hasParent: getParentId(item) !== null,
     childCount: getChildIds(item).length,
-  });
-  const open = (item: AzureWorkItem) => !stateInfo.get(item.id)?.done;
+  };
+}
+
+/**
+ * The reads of the spec trees: each adds the work items and their state
+ * categories to `allItems` and `stateInfo`, and remembers which were read
+ * whole, with every field a candidate takes, rather than a context item's.
+ */
+function specTreeReader(
+  config: AzureDevOpsConnectionInput,
+  read: SpecTreeRead,
+) {
+  const whole = new Set(read.baseItems.map((item) => item.id));
+  return {
+    isWhole: (id: number) => whole.has(id),
+    isOpen: (item: AzureWorkItem) => !read.stateInfo.get(item.id)?.done,
+    async read(ids: number[], asCandidates: boolean) {
+      const fetched = asCandidates
+        ? await fetchWorkItemsInTurn(config, ids, read.additionalFields)
+        : await fetchWorkItemsInTurn(
+            config,
+            ids,
+            contextEstimateFields(read.fields),
+            { baseFields: CONTEXT_WORK_ITEM_FIELDS },
+          );
+      for (const [id, info] of await describeWorkItemStates(
+        read.resolver,
+        fetched,
+      )) {
+        read.stateInfo.set(id, info);
+      }
+      for (const item of fetched) {
+        read.allItems.set(item.id, item);
+        if (asCandidates) whole.add(item.id);
+      }
+    },
+  };
+}
+
+type SpecTreeReader = ReturnType<typeof specTreeReader>;
+
+/**
+ * The open specs in scope, by id: each of the user's items that is a spec,
+ * the nearest spec up the parents of the others, and the specs the user
+ * created. A hidden type is never a spec.
+ */
+async function findSpecs(
+  config: AzureDevOpsConnectionInput,
+  scope: SpecTrees,
+  read: SpecTreeRead,
+  reader: SpecTreeReader,
+) {
+  const { allItems } = read;
   const specIds = new Set<number>();
   const addSpec = (item: AzureWorkItem) => {
-    if (open(item) && !isHiddenTypeName(typeOf(item))) specIds.add(item.id);
+    if (reader.isOpen(item) && !isHiddenTypeName(workItemTypeOf(item)))
+      specIds.add(item.id);
   };
 
   // Up the parents of each of the user's items to its nearest spec.
   let frontier = new Set<number>();
   for (const item of read.baseItems) {
     const parentId = getParentId(item);
-    if (isSpec(scope, factsOf(item))) addSpec(item);
+    if (isSpec(scope, specFactsOf(item))) addSpec(item);
     else if (parentId !== null) frontier.add(parentId);
   }
   const walked = new Set<number>();
@@ -1365,14 +1386,14 @@ async function fetchSpecTrees(
     frontier.size > 0 && depth < MAX_ANCESTOR_DEPTH;
     depth += 1
   ) {
-    await readItems([...frontier].filter((id) => !allItems.has(id)), false);
+    await reader.read([...frontier].filter((id) => !allItems.has(id)), false);
     const next = new Set<number>();
     for (const id of frontier) {
       walked.add(id);
       const ancestor = allItems.get(id);
       if (!ancestor) continue;
       const parentId = getParentId(ancestor);
-      if (isSpec(scope, factsOf(ancestor))) addSpec(ancestor);
+      if (isSpec(scope, specFactsOf(ancestor))) addSpec(ancestor);
       else if (parentId !== null && !walked.has(parentId)) next.add(parentId);
     }
     frontier = next;
@@ -1380,32 +1401,35 @@ async function fetchSpecTrees(
 
   // The specs the user created.
   const authored = await queryAuthoredSpecIds(config, scope);
-  await readItems(authored.filter((id) => !allItems.has(id)), false);
+  await reader.read(authored.filter((id) => !allItems.has(id)), false);
   for (const id of authored) {
     const item = allItems.get(id);
-    if (item && isSpec(scope, factsOf(item))) addSpec(item);
+    if (item && isSpec(scope, specFactsOf(item))) addSpec(item);
   }
+  return specIds;
+}
 
-  // Each spec whole, and its own parent for context.
-  await readItems([...specIds].filter((id) => !whole.has(id)), true);
-  await readItems(
-    [...specIds].flatMap((id) => {
-      const parentId = getParentId(allItems.get(id) ?? { id });
-      return parentId !== null && !allItems.has(parentId) ? [parentId] : [];
-    }),
-    false,
-  );
-
-  // Down each tree, a level at a time. Only the open items and the done
-  // ones Ajour tracks are returned, so only they count against
-  // MAX_TREE_ITEMS; every item read counts against MAX_TREE_READS.
-  const returned = (item: AzureWorkItem) =>
-    open(item) || read.localSourceIds.has(item.id);
+/**
+ * Every work item under the specs, at any depth, the specs included, read
+ * whole a level at a time from each item's hierarchy links: the children of
+ * a level, 200 to a batch read. A hidden type stays out, with what is under
+ * it, as the sync query leaves it out; so does an item that is gone or that
+ * the token can't read. Only the open items and the done ones Ajour tracks
+ * are returned, so only they count against `MAX_TREE_ITEMS`; every item
+ * read counts against `MAX_TREE_READS`. Past either, the sync fails.
+ */
+async function readTreesDown(
+  specIds: ReadonlySet<number>,
+  read: SpecTreeRead,
+  reader: SpecTreeReader,
+) {
+  const { allItems } = read;
   const members = new Map<number, AzureWorkItem>();
   let returnedCount = 0;
   const join = (item: AzureWorkItem) => {
     members.set(item.id, item);
-    if (returned(item)) returnedCount += 1;
+    if (reader.isOpen(item) || read.localSourceIds.has(item.id))
+      returnedCount += 1;
   };
   const checkLimits = () => {
     if (returnedCount > MAX_TREE_ITEMS)
@@ -1417,10 +1441,11 @@ async function fetchSpecTrees(
         `The spec trees hold more than ${MAX_TREE_READS.toLocaleString("en-US")} work items, closed ones included, more than the plugin reads in one sync. The sync was not applied.`,
       );
   };
+
   let level: AzureWorkItem[] = [];
   for (const id of specIds) {
     const spec = allItems.get(id);
-    if (!spec || !whole.has(id)) continue;
+    if (!spec || !reader.isWhole(id)) continue;
     join(spec);
     level.push(spec);
   }
@@ -1431,15 +1456,15 @@ async function fetchSpecTrees(
       (id) => !members.has(id),
     );
     for (const chunk of chunkValues(childIds, BATCH_SIZE)) {
-      await readItems(chunk.filter((id) => !whole.has(id)), true);
+      await reader.read(chunk.filter((id) => !reader.isWhole(id)), true);
       for (const id of chunk) {
         const child = allItems.get(id);
         // Gone, unreadable, or a hidden type: out, with what is under it.
         if (
           !child ||
-          !whole.has(id) ||
+          !reader.isWhole(id) ||
           members.has(id) ||
-          isHiddenTypeName(typeOf(child))
+          isHiddenTypeName(workItemTypeOf(child))
         )
           continue;
         join(child);
@@ -1450,6 +1475,37 @@ async function fetchSpecTrees(
     level = next;
   }
   return [...members.values()];
+}
+
+/**
+ * The spec trees in scope (les-cabochons/ajour#1077, Ajour's ADR 0036): every
+ * work item under each open spec, at any depth, the specs included, read
+ * whole (see `findSpecs` and `readTreesDown`). Any read that fails for
+ * another reason than an item Azure DevOps answers as missing fails the
+ * sync. The spec's own parent is read for context, never as part of its
+ * tree.
+ */
+async function fetchSpecTrees(
+  config: AzureDevOpsConnectionInput,
+  scope: SpecTrees,
+  read: SpecTreeRead,
+): Promise<AzureWorkItem[]> {
+  if (!anySpecRule(scope)) return [];
+  const reader = specTreeReader(config, read);
+  const specIds = await findSpecs(config, scope, read, reader);
+
+  // Each spec whole, and its own parent for context.
+  await reader.read([...specIds].filter((id) => !reader.isWhole(id)), true);
+  const parentIds = new Set<number>();
+  for (const id of specIds) {
+    const spec = read.allItems.get(id);
+    const parentId = spec ? getParentId(spec) : null;
+    if (parentId !== null && !read.allItems.has(parentId))
+      parentIds.add(parentId);
+  }
+  await reader.read([...parentIds], false);
+
+  return await readTreesDown(specIds, read, reader);
 }
 
 async function fetchAzureDevOpsSyncContext(
@@ -1478,7 +1534,7 @@ async function fetchAzureDevOpsSyncContext(
       ? await executeWiqlQuery(
           config,
           buildBaseWiqlQuery(config.queryScope, undefined, changedSince),
-          true,
+          { changedSince: true },
         )
       : await queryOpenWorkItems(config, localSourceIds);
   const treeScope =
@@ -1491,7 +1547,7 @@ async function fetchAzureDevOpsSyncContext(
       items: [],
       itemsBySourceId: new Map(),
       candidateItems: [],
-      specTreeItems: 0,
+      hasSpecTrees: false,
       allItems: new Map(),
       baseIds: new Set(),
       stateInfo: new Map(),
@@ -1598,7 +1654,7 @@ async function fetchAzureDevOpsSyncContext(
       items.map((item) => [item.sourceId, item] as const),
     ),
     candidateItems: candidates.map(({ workItem }) => workItem),
-    specTreeItems: treeItems.length,
+    hasSpecTrees: treeItems.length > 0,
     allItems,
     baseIds: baseCandidateIds,
     stateInfo,
@@ -2240,7 +2296,7 @@ export async function syncAzureDevOpsConnection(
   const candidateIds = new Set(items.map((item) => Number(item.externalId)));
   const resultBytes = serializedBytes({ items, workItemUpdates });
   // A result Ajour refuses would fail the sync anyway; say why.
-  if (syncContext.specTreeItems > 0 && resultBytes > RESULT_BUDGET_BYTES)
+  if (syncContext.hasSpecTrees && resultBytes > RESULT_BUDGET_BYTES)
     throw new Error(
       "The spec trees hold more than Ajour can take in one sync. Turn off the process profile, or split the spec. The sync was not applied.",
     );

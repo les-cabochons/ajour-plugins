@@ -290,6 +290,8 @@ query returns brings its spec's tree, so the trees reach the limits below
 sooner.
 
 The plugin walks up the parents of your items through their hierarchy links,
+at most 20 parents up, from the items the sync returns: an item past the
+query's 200 that Ajour doesn't track yet brings its spec once it joins. It
 then searches WIQL for the open work items you created
 (`[System.CreatedBy] = @Me`): narrowed to the specs' types
 (`[System.WorkItemType] IN`) and tags (`[System.Tags] CONTAINS`), joined with
@@ -300,7 +302,8 @@ does, and reads a page of 200 at a time by id (`[System.Id] > <last>`,
 hierarchy links of the level above: the children, 200 to a batch read, one
 batch after another, with the same fields and links as the sync's own items.
 A spec with 50 children and 450 grandchildren costs 4 batch reads per full
-sync, each two requests (the fields, then the links), plus the search. Rather than a WIQL `WorkItemLinks` query in recursive mode, which
+sync, each two requests (the fields, then the links), plus the search.
+Rather than a WIQL `WorkItemLinks` query in recursive mode, which
 answers the whole tree at once, the plugin reads by parent: it needs every
 item's fields anyway, and a link query's filters on linked items and its
 result limits behave differently from one server version to the next, while

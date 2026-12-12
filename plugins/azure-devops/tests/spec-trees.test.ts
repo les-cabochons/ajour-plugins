@@ -161,6 +161,20 @@ describe("Azure DevOps spec trees", () => {
     expect(authored.query).toContain("ORDER BY [System.Id]");
   });
 
+  it("reads types as written for a type rule", async () => {
+    serveFixture(
+      fixtureWith(
+        // Azure DevOps finds "Feature" for "feature", but Ajour reads types as written.
+        workItem(20, "Feature", { "System.CreatedBy": viewer }),
+        workItem(21, "Product Backlog Item", {}, { parent: 20 }),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: { rules: [{ itemTypes: ["feature"] }] } } as never);
+
+    expect(result.items).toEqual([]);
+  });
+
   it("reads tags as written for a label rule", async () => {
     serveFixture(
       fixtureWith(

@@ -156,7 +156,7 @@ function idMatches(query: string, id: number) {
 /**
  * Whether an item passes a WIQL query's spec clause, if any: `[System.WorkItemType] IN (...)`
  * and `[System.Tags] CONTAINS '...'` joined with OR, as the search for the user's specs
- * writes it. A tag matches whole and in any case, as the real service compares tags.
+ * writes it. A tag matches whole.
  */
 function specClauseMatches(query: string, type: string, tags: string) {
   const types = /\[System\.WorkItemType\] IN \(([^)]*)\)/.exec(query)?.[1];
@@ -166,7 +166,10 @@ function specClauseMatches(query: string, type: string, tags: string) {
   if (types === undefined && wanted.length === 0) return true;
   const named = [...(types ?? "").matchAll(/'((?:[^']|'')+)'/g)].map((match) => match[1]!.replace(/''/g, "'"));
   const itemTags = tags.split(";").map((tag) => tag.trim().toLowerCase());
-  return named.includes(type) || wanted.some((tag) => itemTags.includes(tag));
+  // Types match in any case too, as the real service compares them.
+  return (
+    named.some((name) => name.toLowerCase() === type.toLowerCase()) || wanted.some((tag) => itemTags.includes(tag))
+  );
 }
 
 /** The one-path SVG Azure DevOps answers for an icon. */

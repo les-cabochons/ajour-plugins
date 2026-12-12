@@ -554,7 +554,7 @@ export interface ConnectorSettleWriteRequest {
   sourceId: string;
   state?: string;
   priority?: ConnectorPriorityLevel;
-  /** The issue's new title, from a plugin that declares `connector.title.write`. */
+  /** The issue's new title, sent because the manifest declares `connector.title.write`. */
   title?: string;
 }
 

@@ -185,6 +185,8 @@ describe("spec trees in a full sync", () => {
     expect(authored?.variables.q).toBe(
       'is:issue is:open author:@me archived:false sort:updated-desc label:"wayfinder:map"',
     );
+    // The search reads what a spec rule needs; only the specs are read whole.
+    expect(authored?.query).not.toContain("body");
   });
 
   it("follows a repository's own rules, and leaves out sub-issues of repositories the connection leaves out", async () => {

@@ -380,16 +380,14 @@ interface SearchPage {
  * first sync finds out which ones it lacks from GraphQL's refusal, and
  * remembers it for the connection.
  */
-async function searchPage(
-  client: GitHubClient,
-  connectionId: string,
-  after: string | null,
-  q = "is:issue is:open assignee:@me archived:false",
-) {
+async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
   for (;;) {
     const features = featuresOf(connectionId);
     try {
-      const page = await client.query<SearchPage>(searchQuery(features), { q, after });
+      const page = await client.query<SearchPage>(searchQuery(features), {
+        q: "is:issue is:open assignee:@me archived:false",
+        after,
+      });
       return { page, features };
     } catch (error) {
       const fewer = featuresWithout(features, error);
@@ -567,8 +565,13 @@ async function fetchAssignedAndClosed(
   return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues };
 }
 
+/** An issue as the search for the viewer's specs reads it: what a spec rule needs. */
+type SpecCandidate = Pick<GitHubIssue, "id" | "url" | "state" | "repository" | "labels" | "issueType" | "subIssuesSummary"> & {
+  parent?: { url: string } | null;
+};
+
 /** What a spec rule reads of an issue. */
-function specFacts(issue: GitHubIssue): SpecFacts {
+function specFacts(issue: SpecCandidate): SpecFacts {
   return {
     repository: issue.repository.nameWithOwner,
     type: typeOf(issue),
@@ -630,7 +633,15 @@ async function fetchSpecTrees(
     frontier = next;
   }
 
-  for (const issue of await searchAuthoredIssues(client, config.connectionId, specLabels(scope))) {
+  // The viewer's own specs, read whole only once they turn out to be specs.
+  const authored = (await searchAuthoredIssues(client, specLabels(scope), features)).filter(
+    (issue) =>
+      !specs.has(issue.url) &&
+      repositoryInScope(config, issue.repository.nameWithOwner) &&
+      isSpec(scope, specFacts(issue)),
+  );
+  const authoredRefs = authored.flatMap((issue) => parseIssueUrl(config, issue.url) ?? []);
+  for (const issue of await fetchIssues(client, authoredRefs, features)) {
     if (isSpec(scope, specFacts(issue))) addSpec(issue);
   }
 
@@ -666,23 +677,37 @@ async function fetchSpecTrees(
   return { issues: [...members.values()], subIssues };
 }
 
+const SPEC_SEARCH_PAGE_SIZE = 100;
+
+/** The search for the viewer's specs: only what a spec rule reads, no body. */
+function specSearchQuery(features: IssueFeatures) {
+  return `query($q: String!, $after: String) {
+  search(type: ISSUE, query: $q, first: ${SPEC_SEARCH_PAGE_SIZE}, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on Issue { id url state repository { nameWithOwner } labels(first: 100) { nodes { name color } } ${typeField(features)} parent { url } subIssuesSummary { total } } }
+  }
+}`;
+}
+
 /**
  * The open issues the viewer created, narrowed to the specs' labels when
  * every rule is a label rule, newest change first. Past GitHub search's
  * 1,000 results, the older ones are left out: their trees join again when
  * they change, or when they are assigned to the viewer.
  */
-async function searchAuthoredIssues(client: GitHubClient, connectionId: string, labels: string[] | undefined) {
+async function searchAuthoredIssues(client: GitHubClient, labels: string[] | undefined, features: IssueFeatures) {
   if (labels?.length === 0) return [];
   const q = [
     "is:issue is:open author:@me archived:false sort:updated-desc",
     ...(labels ? [`label:${labels.map((label) => JSON.stringify(label)).join(",")}`] : []),
   ].join(" ");
-  const issues: GitHubIssue[] = [];
+  const issues: SpecCandidate[] = [];
   let after: string | null = null;
-  for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
-    const { page: data } = await searchPage(client, connectionId, after, q);
-    issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
+  for (let page = 0; page < MAX_SEARCH_RESULTS / SPEC_SEARCH_PAGE_SIZE; page += 1) {
+    const data = await client.query<{
+      search: { pageInfo: PageInfo; nodes: (SpecCandidate | Record<string, never>)[] };
+    }>(specSearchQuery(features), { q, after });
+    issues.push(...data.search.nodes.filter((node): node is SpecCandidate => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
     if (!after) return issues;
   }

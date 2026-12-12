@@ -56,6 +56,26 @@ describe("the user as an assignee", () => {
     });
   });
 
+  it("shares its one connectionData read with the comments of settled items", async () => {
+    const fake = install();
+
+    const result = await plugin.syncConnection!(connection(), [
+      {
+        localWorkItemId: "settled",
+        sourceId: `${ORGANIZATION_URL}/Contoso%20Portal/_workitems/edit/42`,
+        commentsSince: "2026-10-18T10:00:00.000Z",
+      },
+    ]);
+
+    expect(result.viewer).toBeDefined();
+    expect(result.viewerAssignee?.id).toBe("ada@contoso.com");
+    expect(
+      fake.requests.filter(
+        (request) => request.path === "/_apis/connectionData",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("is left out of a check and a one-item sync, which read no more than they need", async () => {
     const fake = install();
 

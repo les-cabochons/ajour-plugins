@@ -227,7 +227,8 @@ such as `ana@contoso.com`. Mentions keep the identity id.
 - A full sync also sends the user as `viewerAssignee`, in the same id space:
   the token's account from `connectionData`
   (`authenticatedUser.properties.Account`). Ajour's process profiles tell the
-  user's items from someone else's with it. A changed-since check and a
+  user's items from someone else's with it. The comment facts below use the
+  same read. A changed-since check and a
   one-item refresh leave it out, and so does a sync whose `connectionData`
   read fails.
 - `searchAssignees` asks the same sources as `searchItemPeople` (see

@@ -1087,6 +1087,78 @@ function getParentId(workItem: AzureWorkItem): number | null {
   return parseRelatedWorkItemId(relation);
 }
 
+/**
+ * The work items that block this one: its predecessors, the far ends of its
+ * `System.LinkTypes.Dependency-Reverse` links (les-cabochons/ajour#1080).
+ */
+function getPredecessorIds(workItem: AzureWorkItem): number[] {
+  return (workItem.relations ?? [])
+    .filter(
+      (candidate) => candidate.rel === "System.LinkTypes.Dependency-Reverse",
+    )
+    .map((candidate) => parseRelatedWorkItemId(candidate))
+    .filter((candidate): candidate is number => candidate !== null);
+}
+
+/** The most blockers an item sends, as Ajour takes them. */
+const MAX_BLOCKERS = 100;
+
+/** The predecessors a sync read that it doesn't return, for context items. */
+interface AzureBlockers {
+  ids: number[];
+  workItems: Map<number, AzureWorkItem>;
+  stateInfo: Map<number, AzureStateInfo>;
+}
+
+/**
+ * Puts each candidate's predecessors on it as `blockedBy`, by source id,
+ * `[]` for none. The candidates came with their links; a predecessor the
+ * sync didn't read is read in batches, fields only, so its source id names
+ * its project and Ajour learns whether it is done. One the token can't read
+ * is left out. Returns those read, for the context items.
+ */
+async function attachBlockers(
+  config: AzureDevOpsConnectionInput,
+  syncContext: AzureDevOpsSyncContext,
+  localSourceIds: ReadonlyMap<number, string>,
+): Promise<AzureBlockers> {
+  const known = new Map(syncContext.allItems);
+  for (const workItem of syncContext.candidateItems) known.set(workItem.id, workItem);
+  const wanted = new Set(syncContext.candidateItems.flatMap(getPredecessorIds));
+  const missing = [...wanted].filter((id) => !known.has(id));
+  // A batch at a time, so many predecessors never burst.
+  const fetched: AzureWorkItem[] = [];
+  for (const chunk of chunkValues(missing, BATCH_SIZE)) {
+    fetched.push(
+      ...(await fetchWorkItems(
+        config,
+        chunk,
+        contextEstimateFields(syncContext.fields),
+        { baseFields: CONTEXT_WORK_ITEM_FIELDS, relations: false },
+      )),
+    );
+  }
+  const workItems = new Map(fetched.map((workItem) => [workItem.id, workItem]));
+  for (const workItem of fetched) known.set(workItem.id, workItem);
+  const stateInfo = new Map(
+    await describeWorkItemStates(syncContext.resolver, fetched),
+  );
+  syncContext.candidateItems.forEach((workItem, index) => {
+    const blockedBy = getPredecessorIds(workItem).flatMap((id) => {
+      const blocker = known.get(id);
+      const sourceId = blocker
+        ? resolveSourceId(config, blocker, localSourceIds)
+        : localSourceIds.get(id);
+      return sourceId ? [sourceId] : [];
+    });
+    syncContext.items[index]!.blockedBy = [...new Set(blockedBy)].slice(
+      0,
+      MAX_BLOCKERS,
+    );
+  });
+  return { ids: [...wanted], workItems, stateInfo };
+}
+
 function getChildIds(workItem: AzureWorkItem): number[] {
   return (workItem.relations ?? [])
     .filter(
@@ -1763,15 +1835,22 @@ async function fetchContextItems(
   localSourceIds: ReadonlyMap<number, string>,
   candidateIds: ReadonlySet<number>,
   budget: number,
+  blockers?: AzureBlockers,
 ): Promise<ConnectorContextItem[]> {
-  const fetchedItems = new Map(syncContext.allItems);
-  const stateInfo = new Map(syncContext.stateInfo);
+  const fetchedItems = new Map([
+    ...syncContext.allItems,
+    ...(blockers?.workItems ?? []),
+  ]);
+  const stateInfo = new Map([
+    ...syncContext.stateInfo,
+    ...(blockers?.stateInfo ?? []),
+  ]);
   const queued = new Set(candidateIds);
   const sent = new Set(candidateIds);
   const items: ConnectorContextItem[] = [];
   /** Each parent context item's own parent, linked once the result is known. */
   const grandparents = new Map<ConnectorContextItem, number>();
-  const leftOut = { parents: 0, children: 0 };
+  const leftOut = { parents: 0, children: 0, blockers: 0 };
   let bytes = 0;
   /** Set once an item doesn't fit: nothing more is added or read. */
   let full = false;
@@ -1856,6 +1935,14 @@ async function fetchContextItems(
     }
   }
 
+  // Last, the predecessors outside the result: Ajour reads whether each is done.
+  for (const id of blockers?.ids ?? []) {
+    if (queued.has(id)) continue;
+    queued.add(id);
+    const workItem = fetchedItems.get(id);
+    if (workItem) addWithinBudget(workItem, undefined, "blockers");
+  }
+
   // A parent's own parent that the result doesn't hold would link to nothing.
   for (const [item, grandparentId] of grandparents) {
     if (!sent.has(grandparentId)) delete item.parentSourceId;
@@ -1864,6 +1951,7 @@ async function fetchContextItems(
   const notes = [
     leftOut.children ? `${leftOut.children} child work items` : "",
     leftOut.parents ? `${leftOut.parents} parent work items` : "",
+    leftOut.blockers ? `${leftOut.blockers} predecessor work items` : "",
   ].filter(Boolean);
   if (notes.length) {
     // A sync result has no place for a notice, so the plugin's log says it.
@@ -2321,6 +2409,12 @@ export async function syncAzureDevOpsConnection(
   );
   // After the write-back, so the sync's earlier requests keep their order.
   const doneItems = await findDoneWorkItems(config, syncContext, workItems);
+  // Blocking links matter only while a process profile is on, which is when
+  // Ajour asks for spec trees; a check reads none, and Ajour keeps them.
+  const blockers =
+    options?.specTrees !== undefined && options.changedSince === undefined
+      ? await attachBlockers(config, syncContext, localSourceIds)
+      : undefined;
   const items = [...syncContext.items, ...doneItems];
   // Last: the context fills what the candidates leave of the budget, and a
   // done item that is also a parent or child comes once, as a candidate.
@@ -2341,6 +2435,7 @@ export async function syncAzureDevOpsConnection(
     localSourceIds,
     candidateIds,
     budget,
+    blockers,
   );
   return { items, contextItems, workItemUpdates };
 }

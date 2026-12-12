@@ -346,6 +346,26 @@ or in a repository the connection leaves out comes back missing, and Ajour
 says the source didn't return it. An issue found this way that is neither
 yours nor in a spec tree leaves Backlog at the next full sync.
 
+### Blocking links
+
+The manifest declares `blockers` (les-cabochons/ajour#1080). While a process
+profile is on, which is when Ajour sends spec rules, each issue a full sync
+or a refresh returns comes with `blockedBy`: the URLs of the issues that
+block it (GitHub's issue dependencies, "Blocked by"), `[]` for none, in
+GitHub's order. Ajour turns them into a spec's blocking order, Start / Then
+/ Last. The sync's own read of each issue takes its first 20 blockers, so
+they cost no extra request; an issue with more gets the rest in one batched
+read after (GitHub allows 50). A blocker the sync doesn't return as an item
+comes as a context item, so Ajour knows whether it is closed. A blocker the
+token can't see is left out.
+
+A changed-since check reads no blocking links, and leaves `blockedBy` out:
+Ajour keeps the links it has until the next full sync. With no profile on,
+the plugin reads none. A GitHub Enterprise Server without issue dependencies
+answers the query with "Field 'blockedBy' doesn't exist", and the plugin
+syncs without them, remembering it for the connection until it restarts.
+Reading dependencies needs only read access to issues.
+
 ### Activity
 
 The manifest declares `activity`, so Ajour's backlog peek lists an issue's

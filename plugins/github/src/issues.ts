@@ -46,6 +46,14 @@ const TREE_QUERY_NODES = 400_000;
  */
 const ISSUE_LABELS = 20;
 /**
+ * How many blockers a sync's read of an issue takes (les-cabochons/ajour#1080).
+ * An issue with more gets the rest in one batched read after; GitHub allows
+ * 50 blockers per issue.
+ */
+const BLOCKERS_PAGE = 20;
+/** The most blockers the read of the rest takes, GitHub's page limit. */
+const MAX_BLOCKERS = 100;
+/**
  * How many issues of the spec trees one sync may return: the open ones and
  * the closed ones Ajour tracks. Past it the sync fails rather than return
  * part of a tree, which Ajour would read as items that left the tree and
@@ -104,7 +112,21 @@ interface GitHubIssue {
   parent?: RelatedIssue | null;
   /** How many sub-issues it has, closed ones included. */
   subIssuesSummary?: { total: number } | null;
+  /** The issues that block it: read only while a process profile is on. */
+  blockedBy?: BlockerPage;
 }
+
+/**
+ * A page of an issue's blockers. A blocker the token can't see comes back
+ * as null, though `totalCount` counts it.
+ */
+interface BlockerPage {
+  totalCount: number;
+  nodes: (BlockerIssue | null)[];
+}
+
+/** A blocker as a sync reads it: what a context item needs, no nested list. */
+type BlockerIssue = Pick<GitHubIssue, "number" | "url" | "title" | "state" | "stateReason" | "repository" | "issueType">;
 
 /** A parent or sub-issue of a synced issue: what a context item needs. */
 interface RelatedIssue
@@ -130,6 +152,14 @@ const RELATED_FIELDS = `
 `;
 
 /**
+ * A blocker's fields hold no list of their own, so a query's node count stays
+ * the sum of its `first:` values (see `nodesPerSubIssue`).
+ */
+function blockerFields(features: IssueFeatures) {
+  return `number url title state stateReason repository { nameWithOwner } ${typeField(features)}`;
+}
+
+/**
  * What the connection's GitHub knows of issues. GitHub Enterprise Server
  * gained issue types and sub-issues in later versions, each on its own: a
  * server without types types every issue "Issue", and one without
@@ -138,6 +168,19 @@ const RELATED_FIELDS = `
 interface IssueFeatures {
   types: boolean;
   subIssues: boolean;
+  /** Issue dependencies: `blockedBy` (les-cabochons/ajour#1080). */
+  dependencies: boolean;
+}
+
+/** What one read asks for: the server's features, and whether it reads blockers. */
+interface IssueRead extends IssueFeatures {
+  /** Set only while a process profile is on and the server has dependencies. */
+  blockers?: boolean;
+}
+
+/** A read of the connection's issues, with their blockers when `blockers` asks. */
+function readOf(features: IssueFeatures, blockers: boolean): IssueRead {
+  return { ...features, blockers: blockers && features.dependencies };
 }
 
 /**
@@ -146,7 +189,7 @@ interface IssueFeatures {
  */
 const featuresByConnection = new Map<string, IssueFeatures>();
 
-const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true };
+const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true, dependencies: true };
 
 function typeField(features: IssueFeatures) {
   return features.types ? "issueType { name }" : "";
@@ -156,10 +199,11 @@ function typeField(features: IssueFeatures) {
  * An issue as a sync reads it: with its type, its parent and how many
  * sub-issues it has, where the server has them.
  */
-function syncFields(features: IssueFeatures) {
+function syncFields(features: IssueRead) {
   return `${ISSUE_FIELDS}
   ${typeField(features)}
   ${features.subIssues ? `parent { ${relatedFields(features)} parent { url } } subIssuesSummary { total }` : ""}
+  ${features.blockers ? `blockedBy(first: ${BLOCKERS_PAGE}) { totalCount nodes { ${blockerFields(features)} } }` : ""}
 `;
 }
 
@@ -167,7 +211,7 @@ function relatedFields(features: IssueFeatures) {
   return `${RELATED_FIELDS} ${typeField(features)}`;
 }
 
-function searchQuery(features: IssueFeatures) {
+function searchQuery(features: IssueRead) {
   return `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
@@ -189,12 +233,17 @@ function featuresWithout(features: IssueFeatures, error: unknown): IssueFeatures
   const missing = new Set(
     [...message.matchAll(/Field '(\w+)' doesn't exist on type 'Issue'/g)].map((match) => match[1]),
   );
-  const next = {
+  const next: IssueFeatures = {
     types: features.types && !missing.has("issueType"),
     subIssues:
       features.subIssues && !["parent", "subIssues", "subIssuesSummary"].some((field) => missing.has(field)),
+    dependencies: features.dependencies && !missing.has("blockedBy"),
   };
-  return next.types === features.types && next.subIssues === features.subIssues ? null : next;
+  return next.types === features.types &&
+    next.subIssues === features.subIssues &&
+    next.dependencies === features.dependencies
+    ? null
+    : next;
 }
 
 /**
@@ -258,8 +307,8 @@ function typeOf(issue: Pick<GitHubIssue, "issueType">) {
 }
 
 /** The first assignee's display name, or their login when they have none. */
-function ownerOf(issue: Pick<GitHubIssue, "assignees">) {
-  const first = issue.assignees.nodes[0];
+function ownerOf(issue: Partial<Pick<GitHubIssue, "assignees">>) {
+  const first = issue.assignees?.nodes[0];
   if (!first) return undefined;
   return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
@@ -296,6 +345,9 @@ export function toCandidate(
     ...(owner ? { assignedTo: owner } : {}),
     ...(issue.parent ? { parentSourceId: issue.parent.url } : {}),
     labels: toLabels(issue.labels?.nodes ?? []),
+    // Only a read that asked for blockers sends them: without, Ajour keeps
+    // the links it has.
+    ...(issue.blockedBy ? { blockedBy: blockerUrls(issue.blockedBy) } : {}),
     // Flat values for an Ajour that still reads them. A closed issue stays
     // selectable: Ajour archives done items and never stages them, and one
     // with source items reads a not-selectable candidate as a context item.
@@ -306,7 +358,15 @@ export function toCandidate(
   };
 }
 
-function toContextItem(issue: RelatedIssue, parentSourceId?: string): ConnectorContextItem {
+/** A blocker page's URLs, once each, the ones the token can't see left out. */
+function blockerUrls(page: BlockerPage) {
+  return [...new Set(page.nodes.flatMap((blocker) => (blocker ? [blocker.url] : [])))].slice(0, MAX_BLOCKERS);
+}
+
+function toContextItem(
+  issue: BlockerIssue & Partial<Pick<RelatedIssue, "assignees" | "parent">>,
+  parentSourceId?: string,
+): ConnectorContextItem {
   const { state, stateDone } = stateOf(issue);
   const owner = ownerOf(issue);
   const parent = parentSourceId ?? issue.parent?.url;
@@ -365,7 +425,7 @@ function serializedBytes(value: unknown) {
 function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIssue[]>, budget: number) {
   const seen = new Set(issues.map((issue) => issue.url));
   const items: ConnectorContextItem[] = [];
-  const left = { parents: 0, subIssues: 0 };
+  const left = { parents: 0, subIssues: 0, blockers: 0 };
   let bytes = 0;
   const add = (item: ConnectorContextItem, kind: keyof typeof left) => {
     if (seen.has(item.sourceId)) return;
@@ -384,9 +444,14 @@ function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIss
   for (const issue of issues) {
     for (const child of subIssues.get(issue.id) ?? []) add(toContextItem(child, issue.url), "subIssues");
   }
+  // Last, the blockers: Ajour reads whether one outside the sync is done.
+  for (const issue of issues) {
+    for (const blocker of issue.blockedBy?.nodes ?? []) if (blocker) add(toContextItem(blocker), "blockers");
+  }
   const leftOut = [
     left.subIssues ? `${left.subIssues} sub-issues` : "",
     left.parents ? `${left.parents} parent issues` : "",
+    left.blockers ? `${left.blockers} blocking issues` : "",
   ].filter(Boolean);
   if (leftOut.length) {
     // A sync result has no place for a notice, so the plugin's log says it.
@@ -411,9 +476,9 @@ interface SearchPage {
  * first sync finds out which ones it lacks from GraphQL's refusal, and
  * remembers it for the connection.
  */
-async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
+async function searchPage(client: GitHubClient, connectionId: string, after: string | null, blockers: boolean) {
   for (;;) {
-    const features = featuresOf(connectionId);
+    const features = readOf(featuresOf(connectionId), blockers);
     try {
       const page = await client.query<SearchPage>(searchQuery(features), {
         q: "is:issue is:open assignee:@me archived:false",
@@ -428,11 +493,11 @@ async function searchPage(client: GitHubClient, connectionId: string, after: str
   }
 }
 
-async function searchAssignedIssues(client: GitHubClient, connectionId: string) {
+async function searchAssignedIssues(client: GitHubClient, connectionId: string, blockers: boolean) {
   const issues: GitHubIssue[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
-    const { page: data, features } = await searchPage(client, connectionId, after);
+    const { page: data, features } = await searchPage(client, connectionId, after, blockers);
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
@@ -462,7 +527,7 @@ type SkipUnread = "any" | "deleted" | "unseen";
 async function fetchIssues(
   client: GitHubClient,
   refs: IssueRef[],
-  features: IssueFeatures,
+  features: IssueRead,
   { skip = "any" }: { skip?: SkipUnread } = {},
 ) {
   const strict = skip !== "any";
@@ -559,12 +624,16 @@ export async function syncIssues(
   // A sync of named issues, such as a refresh or an upload of one item,
   // reads just them, and a check lists only the user's changed issues:
   // neither walks the spec trees, and Ajour archives nothing after either.
+  // Blocking links matter only while a process profile is on, which is when
+  // Ajour asks for spec trees; a check reads none, and Ajour keeps them.
+  const blockers = options.specTrees !== undefined && !options.changedSince;
   const { candidates, subIssues: treeSubIssues } = options.sourceIds
-    ? { candidates: await fetchNamedIssues(client, config, options.sourceIds), subIssues: new Map() }
+    ? { candidates: await fetchNamedIssues(client, config, options.sourceIds, blockers), subIssues: new Map() }
     : options.changedSince
       ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
       : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
   const features = featuresOf(config.connectionId);
+  await fetchRestOfBlockers(client, candidates, features);
   const items = candidates.map((issue) => toCandidate(connection, issue));
   const itemBytes = serializedBytes(items);
   if (treeSubIssues.size > 0 && itemBytes > RESULT_BUDGET_BYTES) {
@@ -588,6 +657,36 @@ export async function syncIssues(
   };
 }
 
+/** Reads the rest of the blockers of each issue whose first page came full. */
+function blockersQuery(features: IssueFeatures) {
+  return `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Issue { id blockedBy(first: ${MAX_BLOCKERS}) { totalCount nodes { ${blockerFields(features)} } } } }
+}`;
+}
+
+/**
+ * The rest of the blockers of the issues whose first page came full and
+ * counts more, read in batches, and put in place of their first page. Most
+ * issues have a few blockers or none, so this rarely makes a request.
+ */
+async function fetchRestOfBlockers(client: GitHubClient, issues: GitHubIssue[], features: IssueFeatures) {
+  const more = issues.filter(
+    (issue) => issue.blockedBy && issue.blockedBy.nodes.length >= BLOCKERS_PAGE && issue.blockedBy.totalCount > BLOCKERS_PAGE,
+  );
+  const byId = new Map(more.map((issue) => [issue.id, issue]));
+  const ids = [...byId.keys()];
+  for (let start = 0; start < ids.length; start += TRACKED_BATCH_SIZE) {
+    const data = await client.query<{ nodes: ({ id: string; blockedBy: BlockerPage } | null)[] }>(
+      blockersQuery(features),
+      { ids: ids.slice(start, start + TRACKED_BATCH_SIZE) },
+    );
+    for (const node of data.nodes) {
+      const issue = node && byId.get(node.id);
+      if (issue && node.blockedBy) issue.blockedBy = node.blockedBy;
+    }
+  }
+}
+
 /** The features the connection's server turned out to have, as far as known. */
 function featuresOf(connectionId: string) {
   return featuresByConnection.get(connectionId) ?? ALL_FEATURES;
@@ -604,7 +703,7 @@ async function fetchAssignedAndClosed(
   workItems: ConnectorSyncWorkItem[],
   specTrees: SpecTrees | undefined,
 ) {
-  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
+  const { issues, features } = await searchAssignedIssues(client, config.connectionId, specTrees !== undefined);
   const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
   const tracked = new Set(workItems.map((workItem) => workItem.sourceId));
   const trees = specTrees
@@ -648,7 +747,7 @@ function specFacts(issue: SpecCandidate): SpecFacts {
  * query as if each list came full, so asking for no more than that keeps a
  * tree of small parents cheap.
  */
-function treeQuery(features: IssueFeatures, first: number) {
+function treeQuery(features: IssueRead, first: number) {
   return `query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on Issue { id subIssues(first: ${first}) { nodes { ${syncFields(features)} } } } }
 }`;
@@ -659,7 +758,7 @@ function treeQuery(features: IssueFeatures, first: number) {
  * sub-issue, plus the `first:` of each list its fields read. None of those
  * lists sits inside another, so their `first:` values add up.
  */
-function nodesPerSubIssue(features: IssueFeatures) {
+function nodesPerSubIssue(features: IssueRead) {
   return 1 + [...syncFields(features).matchAll(/first:\s*(\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
 }
 
@@ -677,7 +776,7 @@ async function fetchSpecTrees(
   config: GitHubConfig,
   assigned: GitHubIssue[],
   scope: SpecTrees,
-  features: IssueFeatures,
+  features: IssueRead,
   tracked: ReadonlySet<string>,
 ) {
   const subIssues = new Map<string, RelatedIssue[]>();
@@ -902,7 +1001,7 @@ async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, si
  * other failure fails the sync. The first read after the plugin starts finds
  * out what the server lacks, as the search does.
  */
-async function fetchNamedIssues(client: GitHubClient, config: GitHubConfig, sourceIds: string[]) {
+async function fetchNamedIssues(client: GitHubClient, config: GitHubConfig, sourceIds: string[], blockers: boolean) {
   const refs = new Map<string, IssueRef>();
   for (const sourceId of sourceIds) {
     const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
@@ -910,7 +1009,7 @@ async function fetchNamedIssues(client: GitHubClient, config: GitHubConfig, sour
   }
   if (refs.size === 0) return [];
   for (;;) {
-    const features = featuresOf(config.connectionId);
+    const features = readOf(featuresOf(config.connectionId), blockers);
     try {
       return await fetchIssues(client, [...refs.values()], features, { skip: "unseen" });
     } catch (error) {

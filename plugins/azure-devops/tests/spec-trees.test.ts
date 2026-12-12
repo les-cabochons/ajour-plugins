@@ -526,3 +526,45 @@ describe("Azure DevOps spec tree reads that fail or stop", () => {
     );
   });
 });
+
+describe("Azure DevOps blocking links (les-cabochons/ajour#1080)", () => {
+  it("sends each item's predecessors by source id, [] for none, with those outside the sync as context", async () => {
+    const { requests } = serveFixture(
+      fixtureWith(
+        workItem(1000, "Feature", mine),
+        workItem(1001, "Product Backlog Item", {}, { parent: 1000 }),
+        workItem(1002, "Product Backlog Item", {}, { parent: 1000, predecessors: [1001, 5000, 5001] }),
+        workItem(5000, "Product Backlog Item", { "System.State": "Closed" }),
+        workItem(5001, "Bug"),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+
+    const blockedBy = Object.fromEntries(result.items.map((item) => [item.externalId, item.blockedBy]));
+    expect(blockedBy).toEqual({
+      "1000": [],
+      "1001": [],
+      "1002": [sourceId(1001), sourceId(5000), sourceId(5001)],
+    });
+    expect(result.contextItems.map((item) => [item.externalId, item.stateDone])).toEqual([
+      ["5000", true],
+      ["5001", false],
+    ]);
+    // The predecessors outside the sync come in one batch, fields only.
+    const blockerReads = batches(requests).filter((batch) => batch.ids.includes(5000));
+    expect(blockerReads).toEqual([expect.objectContaining({ ids: [5000, 5001] })]);
+    expect(blockerReads[0]?.$expand).toBeUndefined();
+  });
+
+  it("reads no blocking links while no profile is on, and leaves them out", async () => {
+    const { requests } = serveFixture(
+      fixtureWith(workItem(1, "Product Backlog Item", mine, { predecessors: [2] }), workItem(2, "Bug")),
+    );
+
+    const result = await plugin.syncConnection!(connection(), []);
+
+    expect(result.items.map((item) => [item.externalId, item.blockedBy])).toEqual([["1", undefined]]);
+    expect(batches(requests).some((batch) => batch.ids.includes(2))).toBe(false);
+  });
+});

@@ -28,7 +28,8 @@ import {
 
 /**
  * Settling a backlog item from Ajour: the states its work item type can move
- * to, and the write of a new state, priority, assignee or several of them.
+ * to, and the write of a new state, priority, assignee, title or several of
+ * them.
  * See Ajour's ADR 0001.
  */
 
@@ -74,7 +75,8 @@ export async function listAzureSettleStates(
 }
 
 /**
- * Writes the settle's changed fields in one update. Priority goes to the
+ * Writes the settle's changed fields in one update: a title goes to
+ * System.Title (ajour#1094). Priority goes to the
  * connection's priority field, which must be set to write a priority. The
  * field gets the lowest value of the level's range. An assignee is a
  * uniqueName, and null unassigns.
@@ -89,6 +91,9 @@ export async function writeAzureSettle(
     throw new Error("An assignee needs a uniqueName. Send null to unassign.");
   }
   const fields: Record<string, number | string> = {};
+  if (request.title !== undefined) {
+    fields["System.Title"] = request.title;
+  }
   if (request.state !== undefined) {
     fields["System.State"] = request.state;
   }
@@ -122,7 +127,7 @@ export async function writeAzureSettle(
 
   const updated = await updateAzureWorkItemFields(config, String(id), fields);
   if (!updated) {
-    throw new Error("A settle write needs a state, a priority or an assignee.");
+    throw new Error("A settle write needs a state, a priority, an assignee or a title.");
   }
 
   const state = normalizeDisplayValue(updated.fields?.["System.State"]);

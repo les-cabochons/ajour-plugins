@@ -194,6 +194,14 @@ such as `ana@contoso.com`. Mentions keep the identity id.
   that only reassigns is a valid write. Assigning needs Work Items (Read &
   write), as settle does.
 
+## Tags
+
+The manifest declares `labels`, so each sync sends a work item's
+`System.Tags` as `labels`, open and done items alike (les-cabochons/ajour#1072).
+The tags are split on `;` and trimmed, each kept once ignoring case, as Azure
+DevOps compares them, and capped at 100. Tags have no color. An untagged item
+sends an empty list. Reading tags needs only Work Items (Read).
+
 ## Descriptions
 
 Each sync sends a work item's full description as `description`, beside the

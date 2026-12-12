@@ -135,6 +135,15 @@ describe("connector manifest packaging contract", () => {
     expect(() => assertConnectorPluginManifest(manifest)).toThrow(/itemTypes/);
   });
 
+  it("declares that it sends labels, and rejects one that isn't an object", () => {
+    expect(validManifest.capabilities.connector.labels).toEqual({});
+    for (const labels of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.labels = labels;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/labels/);
+    }
+  });
+
   it("declares the assign capability and rejects a non-boolean one", () => {
     expect(validManifest.capabilities.connector.assign).toBe(true);
 

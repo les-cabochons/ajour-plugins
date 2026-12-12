@@ -1036,6 +1036,64 @@ describe("Azure DevOps assignees in sync", () => {
   });
 });
 
+describe("Azure DevOps tags in sync", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("asks for System.Tags and sends each item's tags as labels, an empty list without any", async () => {
+    const requestedFields: string[][] = [];
+    const fields = (title: string, extra: Record<string, unknown> = {}) => ({
+      "System.Title": title,
+      "System.State": "Active",
+      "System.TeamProject": "Mercury",
+      "System.WorkItemType": "Task",
+      ...extra,
+    });
+    const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/_apis/wit/wiql")) {
+        return jsonResponse({ workItems: [{ id: 1 }, { id: 2 }] });
+      }
+      if (url.includes("/_apis/wit/workitemsbatch")) {
+        const body = JSON.parse(String(init?.body));
+        if (body.$expand) {
+          return jsonResponse({
+            value: [1, 2].map((id) => ({ id, relations: [] })),
+          });
+        }
+        requestedFields.push(body.fields);
+        return jsonResponse({
+          value: [
+            {
+              id: 1,
+              fields: fields("Fix login", {
+                // As Azure DevOps sends them: "; " between tags.
+                "System.Tags": "ready-for-agent; Flow-X ;  ; ready-for-agent",
+              }),
+            },
+            { id: 2, fields: fields("Untagged") },
+          ],
+        });
+      }
+      return jsonResponse({ value: [] });
+    });
+    stubAzureFetch(withWorkItemTypeStates(fetchMock));
+
+    const { items } = await syncAzureDevOpsConnection(buildConnection());
+
+    expect(requestedFields[0]).toContain("System.Tags");
+    const byTitle = (title: string) =>
+      items.find((item) => item.title === title)!;
+    expect(byTitle("Fix login").labels).toEqual([
+      { name: "ready-for-agent" },
+      { name: "Flow-X" },
+    ]);
+    expect(byTitle("Untagged").labels).toEqual([]);
+  });
+});
+
 describe("an item refresh", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("fetches the requested id outside the assigned query and uploads its local estimate", async () => {

@@ -86,6 +86,8 @@ export interface ConnectorImportCandidateInput {
    * characters. Absent when unassigned.
    */
   assignee?: BacklogPerson;
+  /** The item's `System.Tags`, with `connector.labels`. At most 100; tags have no color. */
+  labels?: { name: string; color?: string }[];
   priority?: ConnectorPriorityLevel;
   originalEstimateHours?: number;
   remainingEstimateHours?: number;

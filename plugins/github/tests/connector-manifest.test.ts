@@ -56,10 +56,10 @@ describe("connector manifest packaging contract", () => {
     },
   );
 
-  it("declares issues as a connector with settle and written descriptions, and pull requests as a code host", () => {
+  it("declares issues as a connector with settle, written descriptions and labels, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
-    expect(flags).toEqual({ settle: true, description: { write: true, maxLength: 65536 } });
+    expect(flags).toEqual({ settle: true, description: { write: true, maxLength: 65536 }, labels: {} });
     expect(rest).toEqual({ codeHost: {} });
   });
 
@@ -92,6 +92,13 @@ describe("connector manifest packaging contract", () => {
   it("names the token permission writing issues needs", () => {
     const token = validManifest.connectionFields.find((field: { id: string }) => field.id === "token");
     expect(token.helpText).toContain("Issues permission set to Read and write");
+  });
+
+  it.each([[true], [[]], ["yes"]])("rejects the labels capability %j", (labels) => {
+    const manifest = cloneManifest();
+    manifest.capabilities.connector.labels = labels;
+
+    expect(() => assertConnectorPluginManifest(manifest)).toThrow(/labels/);
   });
 
   it.each([[{ write: "yes" }], [{ maxLength: 0 }], [{ maxLength: 1.5 }], [true]])(

@@ -155,6 +155,7 @@ const BASE_REQUESTED_WORK_ITEM_FIELDS = [
   "System.Description",
   "System.State",
   "System.AssignedTo",
+  "System.Tags",
   "System.IterationPath",
   "System.TeamProject",
   "System.WorkItemType",
@@ -932,6 +933,23 @@ function getChildIds(workItem: AzureWorkItem): number[] {
     .filter((candidate): candidate is number => candidate !== null);
 }
 
+/**
+ * A work item's `System.Tags`, "a; b", as labels: trimmed, at most 100, each
+ * once. Azure DevOps compares tags ignoring case, and tags have no color.
+ */
+export function tagsOf(value: unknown): { name: string }[] {
+  if (typeof value !== "string") return [];
+  const seen = new Set<string>();
+  const labels: { name: string }[] = [];
+  for (const tag of value.split(";")) {
+    const name = tag.trim().slice(0, 400);
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    labels.push({ name });
+  }
+  return labels.slice(0, 100);
+}
+
 function mapWorkItemToCandidate(
   config: AzureDevOpsConnectionInput,
   workItem: AzureWorkItem,
@@ -955,6 +973,7 @@ function mapWorkItemToCandidate(
     workItem.fields?.["System.AssignedTo"],
   );
   const assignee = assigneeOf(workItem.fields?.["System.AssignedTo"]);
+  const labels = tagsOf(workItem.fields?.["System.Tags"]);
   const projectName = getProjectName(workItem);
   const priority = fieldReferences?.priorityFieldReferenceName
     ? priorityLevelForValue(
@@ -1024,6 +1043,7 @@ function mapWorkItemToCandidate(
       stateDone: false,
       assignedTo,
       ...(assignee ? { assignee } : {}),
+      labels,
       priority,
       originalEstimateHours,
       remainingEstimateHours,
@@ -1078,6 +1098,7 @@ function mapWorkItemToCandidate(
     stateDone: false,
     assignedTo,
     ...(assignee ? { assignee } : {}),
+    labels,
     priority,
     originalEstimateHours,
     remainingEstimateHours,
@@ -1619,6 +1640,7 @@ async function findDoneWorkItems(
       state: normalizeDisplayValue(workItem.fields?.["System.State"]),
       stateCategory: info.category,
       stateDone: true,
+      labels: tagsOf(workItem.fields?.["System.Tags"]),
       depth: 0,
       selectable: false,
       selected: false,

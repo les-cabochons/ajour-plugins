@@ -17,6 +17,7 @@ function issue(number: number, overrides: Record<string, unknown> = {}) {
     stateReason: null,
     repository: { nameWithOwner: "acme/api" },
     assignees: { nodes: [{ login: "octocat" }] },
+    labels: { nodes: [] },
     ...overrides,
   };
 }
@@ -86,6 +87,7 @@ describe("syncIssues", () => {
         stateCategory: "Open",
         stateDone: false,
         assignedTo: "octocat",
+        labels: [],
         depth: 0,
         selectable: true,
         selected: true,
@@ -98,6 +100,38 @@ describe("syncIssues", () => {
         stateDone: true,
         selectable: false,
       }),
+    ]);
+  });
+
+  it("sends each issue's labels with their colors, closed issues included", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("search(")) {
+        return searchResult([
+          issue(1, {
+            labels: {
+              nodes: [
+                { name: "ready-for-agent", color: "0E8A16" },
+                { name: " needs-triage ", color: "not-a-color" },
+                { name: "  ", color: "ffffff" },
+              ],
+            },
+          }),
+        ]);
+      }
+      return { i0: { issue: issue(3, { state: "CLOSED", stateReason: "COMPLETED", labels: { nodes: [{ name: "bug", color: "d73a4a" }] } }) } };
+    });
+
+    const result = await syncIssues(config, connection, [
+      { localWorkItemId: "w3", sourceId: "https://github.com/acme/api/issues/3" },
+    ]);
+
+    expect(calls[0]?.query).toContain("labels(first: 100) { nodes { name color } }");
+    expect(result.items.map((item) => [item.sourceId, item.labels])).toEqual([
+      [
+        "https://github.com/acme/api/issues/1",
+        [{ name: "ready-for-agent", color: "0e8a16" }, { name: "needs-triage" }],
+      ],
+      ["https://github.com/acme/api/issues/3", [{ name: "bug", color: "d73a4a" }]],
     ]);
   });
 

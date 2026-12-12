@@ -217,6 +217,13 @@ The plugin also declares Ajour's connector capability, with settle:
   `writeSettle` closes or reopens the issue. A priority alone writes nothing:
   GitHub issues have no priority.
 
+### Labels
+
+The manifest declares `labels`, so each issue comes with its labels, the
+first 100, with their colors, closed issues included
+(les-cabochons/ajour#1072). It reads them with the issue, so no extra call
+or permission is needed.
+
 ### Descriptions
 
 The plugin declares `connector.description` with `write` and a `maxLength` of

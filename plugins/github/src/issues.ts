@@ -9,7 +9,7 @@ import type {
   ConnectorSyncWorkItem,
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
-import { GitHubClient, nextCursor, splitRepository, type PageInfo } from "./github.ts";
+import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } from "./github.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const MAX_SEARCH_RESULTS = 1000;
@@ -38,12 +38,14 @@ interface GitHubIssue {
   stateReason: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | "DUPLICATE" | null;
   repository: { nameWithOwner: string };
   assignees: { nodes: { login: string }[] };
+  labels?: { nodes: { name: string; color: string }[] };
 }
 
 const ISSUE_FIELDS = `
   id number url title body state stateReason
   repository { nameWithOwner }
   assignees(first: 10) { nodes { login } }
+  labels(first: 100) { nodes { name color } }
 `;
 
 const SEARCH_QUERY = `query($q: String!, $after: String) {
@@ -124,6 +126,7 @@ export function toCandidate(
     stateCategory,
     stateDone,
     ...(assignees ? { assignedTo: clamp(assignees, 240) } : {}),
+    labels: toLabels(issue.labels?.nodes ?? []),
     depth: 0,
     selectable: !stateDone,
     selected: !stateDone,

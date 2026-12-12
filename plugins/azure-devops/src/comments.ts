@@ -87,6 +87,8 @@ interface AzureConnectionData {
     id?: string;
     providerDisplayName?: string;
     customDisplayName?: string;
+    /** `Account` is the account's uniqueName, as `System.AssignedTo` has it. */
+    properties?: { Account?: { $value?: unknown } };
   };
 }
 
@@ -195,12 +197,19 @@ export async function fetchViewer(
     "/_apis/connectionData",
     init,
   );
-  const user = data.authenticatedUser;
-  if (!user?.id) {
+  const viewer = viewerOf(data);
+  if (!viewer) {
     throw new Error(
       "Azure DevOps did not name the token's account. Check the organization URL.",
     );
   }
+  return viewer;
+}
+
+/** The token's account by identity id, the id comment authors carry. */
+function viewerOf(data: AzureConnectionData): BacklogPerson | undefined {
+  const user = data.authenticatedUser;
+  if (!user?.id) return undefined;
   return {
     id: user.id.toLowerCase(),
     displayName: (
@@ -209,6 +218,37 @@ export async function fetchViewer(
       ""
     ).trim(),
   };
+}
+
+/**
+ * The token's account, read once for a full sync: as a comment author
+ * (`viewer`, for comment facts) and as an assignee (`viewerAssignee`), by the
+ * uniqueName `System.AssignedTo` takes, for Ajour's process profiles
+ * (les-cabochons/ajour#1079). Empty when Azure DevOps doesn't name it within
+ * the comment facts' request timeout: a sync goes on without them.
+ */
+export async function fetchAzureViewers(
+  config: AzureDevOpsConnectionInput,
+): Promise<{ viewer?: BacklogPerson; viewerAssignee?: BacklogPerson }> {
+  try {
+    const data = await requestAzureDevOps<AzureConnectionData>(
+      config,
+      "/_apis/connectionData",
+      { signal: AbortSignal.timeout(COMMENT_FACTS_LIMITS.requestTimeoutMs) },
+    );
+    const user = data.authenticatedUser;
+    const viewer = viewerOf(data);
+    const viewerAssignee = assigneeOf({
+      uniqueName: user?.properties?.Account?.$value,
+      displayName: user?.customDisplayName || user?.providerDisplayName,
+    });
+    return {
+      ...(viewer ? { viewer } : {}),
+      ...(viewerAssignee ? { viewerAssignee } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 async function fetchProjectName(
@@ -881,6 +921,8 @@ export async function findAzureCommentFacts(
   config: AzureDevOpsConnectionInput,
   workItems: ConnectorSyncWorkItem[],
   limits: CommentFactsLimits = COMMENT_FACTS_LIMITS,
+  /** The user as a comment author, when the sync has read it already. */
+  knownViewer?: BacklogPerson,
 ): Promise<{
   viewer?: BacklogPerson;
   commentFacts: BacklogItemCommentFacts[];
@@ -910,7 +952,7 @@ export async function findAzureCommentFacts(
 
   let viewer: BacklogPerson;
   try {
-    viewer = await fetchViewer(config, { signal: signal() });
+    viewer = knownViewer ?? (await fetchViewer(config, { signal: signal() }));
   } catch {
     return { commentFacts: [] };
   }

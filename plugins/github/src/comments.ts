@@ -9,8 +9,8 @@ import type {
   BacklogReaction,
 } from "./contract.ts";
 import { bodyLength, GITHUB_BODY_MAX_LENGTH } from "./description.ts";
-import { GitHubClient, splitRepository, type GitHubActor } from "./github.ts";
-import { requireIssueRef } from "./issues.ts";
+import { ACTOR_FIELDS, GitHubClient, splitRepository, toUser, type GitHubActor } from "./github.ts";
+import { requireIssueRef, type IssueRef } from "./issues.ts";
 
 /*
  * An issue's comments for Ajour's item page (Ajour's ADR 0008). Ajour asks for
@@ -39,8 +39,6 @@ interface IssueCommentNode {
   reactionGroups: { content: string; viewerHasReacted: boolean; reactors: { totalCount: number } }[] | null;
 }
 
-const ACTOR_FIELDS = `__typename login ... on User { name }`;
-
 const COMMENT_FIELDS = `
   id body createdAt lastEditedAt
   author { ${ACTOR_FIELDS} }
@@ -68,10 +66,19 @@ const ADD_COMMENT_MUTATION = `mutation($subjectId: ID!, $body: String!) {
   addComment(input: { subjectId: $subjectId, body: $body }) { commentEdge { node { ${COMMENT_FIELDS} } } }
 }`;
 
+/** A person's id is their login, which comment authors and the viewer share. */
 function person(actor: GitHubActor | null): BacklogPerson {
-  // GitHub shows a deleted account as "ghost".
-  if (!actor) return { id: "ghost", displayName: "ghost" };
-  return { id: actor.login, displayName: actor.name?.trim() || actor.login };
+  const user = toUser(actor);
+  return { id: user.login, displayName: user.displayName?.trim() || user.login };
+}
+
+/**
+ * GitHub answers an issue that's gone, a pull request's number or a
+ * repository the token can't see with a NOT_FOUND error, which the queries
+ * allow so the user reads which issue it was.
+ */
+function noSuchIssue(ref: IssueRef) {
+  return new Error(`GitHub has no issue ${ref.repository}#${ref.number}, or the token can't see it.`);
 }
 
 function toBacklogComment(node: IssueCommentNode): BacklogComment {
@@ -97,7 +104,7 @@ export async function listIssueComments(
 ): Promise<BacklogListItemCommentsResult> {
   const ref = requireIssueRef(config, request.sourceId);
   const [owner, name] = splitRepository(ref.repository);
-  const data = await new GitHubClient(config.connectionId).query<{
+  const data = await new GitHubClient(config.connectionId).queryAllowingMissing<{
     viewer: GitHubActor;
     repository: {
       issue: {
@@ -110,9 +117,7 @@ export async function listIssueComments(
     } | null;
   }>(COMMENTS_QUERY, { owner, name, number: ref.number, last: request.limit, before: request.cursor ?? null });
   const comments = data.repository?.issue?.comments;
-  if (!comments) {
-    throw new Error(`GitHub did not find issue ${ref.repository}#${ref.number}.`);
-  }
+  if (!comments) throw noSuchIssue(ref);
   return {
     viewer: person(data.viewer),
     comments: comments.nodes.map(toBacklogComment),
@@ -148,15 +153,13 @@ export async function postIssueComment(
 
   const client = new GitHubClient(config.connectionId);
   const [owner, name] = splitRepository(ref.repository);
-  const found = await client.query<{ repository: { issue: { id: string } | null } | null }>(ISSUE_ID_QUERY, {
+  const found = await client.queryAllowingMissing<{ repository: { issue: { id: string } | null } | null }>(ISSUE_ID_QUERY, {
     owner,
     name,
     number: ref.number,
   });
   const issueId = found.repository?.issue?.id;
-  if (!issueId) {
-    throw new Error(`GitHub did not find issue ${ref.repository}#${ref.number}.`);
-  }
+  if (!issueId) throw noSuchIssue(ref);
 
   let added: { addComment: { commentEdge: { node: IssueCommentNode } } };
   try {
@@ -164,7 +167,8 @@ export async function postIssueComment(
   } catch (error) {
     // A token without write access is refused as "not accessible".
     if (error instanceof Error && /not accessible/i.test(error.message)) {
-      throw new Error(`${error.message} Posting a comment needs the token's Issues permission set to Read and write.`);
+      const said = error.message.replace(/[.\s]*$/, ".");
+      throw new Error(`${said} Posting a comment needs the token's Issues permission set to Read and write.`);
     }
     throw error;
   }

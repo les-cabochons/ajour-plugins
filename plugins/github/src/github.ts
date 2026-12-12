@@ -283,7 +283,8 @@ interface GitHubPullRequest {
   };
 }
 
-const ACTOR_FIELDS = `__typename login avatarUrl ... on User { name }`;
+/** The fields `toUser` reads from an actor. */
+export const ACTOR_FIELDS = `__typename login avatarUrl ... on User { name }`;
 
 const PULL_REQUEST_FIELDS = `
   id number url title isDraft state createdAt updatedAt closedAt headRefOid headRefName baseRefName baseRefOid mergeable isCrossRepository additions deletions

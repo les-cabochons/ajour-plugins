@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listItemComments, postItemComment } from "../src/plugin.ts";
-import { pluginConnection, stubGitHub } from "./support/github-ajour.ts";
+import { PartialAnswer, pluginConnection, stubGitHub } from "./support/github-ajour.ts";
 
 /*
  * An issue's comments for Ajour's item page (Ajour's ADR 0008), from GitHub
- * GraphQL answers recorded on github.com and cut down to the fields asked.
+ * GraphQL answers in the shape github.com gives, holding the fields the
+ * plugin asks for.
  */
 
 const ISSUE_URL = "https://github.com/acme/api/issues/7";
@@ -144,11 +145,33 @@ describe("listItemComments", () => {
     expect(calls).toEqual([]);
   });
 
-  it("says when GitHub no longer finds the issue", async () => {
-    stubGitHub(() => new Error("Could not resolve to an Issue with the number of 7."));
+  it.each([
+    ["the issue is gone", ISSUE_URL],
+    // GitHub numbers issues and pull requests together: a pull request's number is no issue.
+    ["the number is a pull request's", "https://github.com/acme/api/issues/8"],
+  ])("says GitHub has no such issue when %s, on a list and on a post", async (_label, sourceId) => {
+    const number = sourceId.split("/").at(-1);
+    stubGitHub(
+      () =>
+        new PartialAnswer({ viewer: VIEWER, repository: { issue: null } }, [
+          {
+            type: "NOT_FOUND",
+            path: ["repository", "issue"],
+            message: `Could not resolve to an Issue with the number of ${number}.`,
+          },
+        ]),
+    );
+    const message = `GitHub has no issue acme/api#${number}, or the token can't see it.`;
+
+    await expect(listItemComments(connection, { sourceId, limit: 5 })).rejects.toThrow(message);
+    await expect(postItemComment(connection, { sourceId, body: "Thanks." })).rejects.toThrow(message);
+  });
+
+  it("keeps GitHub's words for any other refusal", async () => {
+    stubGitHub(() => new Error("API rate limit exceeded for user ID 1."));
 
     await expect(listItemComments(connection, { sourceId: ISSUE_URL, limit: 5 })).rejects.toThrow(
-      "GitHub: Could not resolve to an Issue with the number of 7.",
+      "GitHub: API rate limit exceeded for user ID 1.",
     );
   });
 });
@@ -204,7 +227,7 @@ describe("postItemComment", () => {
     );
 
     await expect(postItemComment(connection, { sourceId: ISSUE_URL, body: "Thanks." })).rejects.toThrow(
-      "GitHub: Resource not accessible by personal access token Posting a comment needs the token's Issues permission set to Read and write.",
+      "GitHub: Resource not accessible by personal access token. Posting a comment needs the token's Issues permission set to Read and write.",
     );
   });
 });

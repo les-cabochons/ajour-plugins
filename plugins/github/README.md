@@ -268,19 +268,23 @@ for comments when an item's page opens and never stores them.
   with their counts and whether you reacted, in Ajour's names; Ajour shows
   them but can't change them yet. An edited comment carries `updatedAt`.
 - `postItemComment` posts Ajour's Markdown as written, through GraphQL's
-  `addComment`, and returns the comment as GitHub stored it. Ajour posts an
-  agent's comment at once and keeps the Undo window for the user's own
-  (Ajour's ADRs 0001 and 0034). REST's issue comment endpoint is the one pull
-  request conversations post to, which **Review pull requests** holds back, so
-  issue comments don't use it: like the other issue writes, they need no
-  access choice. A comment longer than GitHub's limit, counted in characters
-  as GitHub counts them, is refused before anything is sent.
+  `addComment`, and returns the comment as GitHub stored it. Ajour calls it
+  at once, for the user's comments and an agent's alike; only a comment sent
+  with a settle or a snooze waits for that action's Undo window (Ajour's ADR
+  0008). REST's issue comment endpoint is the one pull request conversations
+  post to, which **Review pull requests** holds back, so issue comments don't
+  use it: like the other issue writes, they need no access choice. A comment
+  longer than GitHub's limit, counted in characters as GitHub counts them, is
+  refused before anything is sent.
+- An issue that's gone, a pull request's number or a repository the token
+  can't see is refused as "GitHub has no issue owner/repo#n, or the token
+  can't see it."
 - Editing, deleting, reacting and mentioning from Ajour are not declared yet.
 
 Issues need the Issues permission set to Read and write, to close and reopen
-them, write their descriptions back and post comments. Ajour lets the user turn issues
-and pull requests on and off separately. The fields only one capability uses
-declare it, so Ajour hides them while it is off.
+them, write their descriptions back and post comments. Ajour lets the user
+turn issues and pull requests on and off separately. The fields only one
+capability uses declare it, so Ajour hides them while it is off.
 
 ### Process profiles
 

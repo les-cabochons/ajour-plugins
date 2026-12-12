@@ -564,8 +564,30 @@ export interface ConnectorSettleWriteResult {
   priority?: ConnectorPriorityLevel;
 }
 
+/**
+ * A candidate's direct parent or direct child that is not a candidate itself.
+ * Ajour shows it as a source item that opens in GitHub. An Ajour without
+ * source items ignores the field.
+ */
+export interface ConnectorContextItem {
+  sourceId: string;
+  externalId: string;
+  sourceUrl?: string;
+  title: string;
+  workItemType: string;
+  state?: string;
+  stateDone?: boolean;
+  /** The owner's display name; left out when no one is assigned. */
+  assignedTo?: string;
+  parentSourceId?: string;
+  remainingEstimateHours?: number;
+}
+
 export interface ConnectorPluginSyncResult {
+  /** The candidates: the items in the connection's scope. */
   items: ConnectorImportCandidateInput[];
+  /** The items around the candidates. */
+  contextItems?: ConnectorContextItem[];
   workItemUpdates?: ConnectorSyncWorkItemUpdate[];
 }
 

@@ -143,10 +143,33 @@ function stateMatches(query: string, state: string) {
   );
 }
 
-/** Whether a WIQL query's `[System.Id] IN (...)` clause, if any, names this id. */
+/** Whether a WIQL query's `[System.Id] IN (...)` and `[System.Id] > n` clauses, if any, let this id through. */
 function idMatches(query: string, id: number) {
   const list = /\[System\.Id\] IN \(([^)]*)\)/.exec(query)?.[1];
-  return list === undefined || list.split(",").some((value) => Number(value) === id);
+  const after = /\[System\.Id\] > (\d+)/.exec(query)?.[1];
+  return (
+    (list === undefined || list.split(",").some((value) => Number(value) === id)) &&
+    (after === undefined || id > Number(after))
+  );
+}
+
+/**
+ * Whether an item passes a WIQL query's spec clause, if any: `[System.WorkItemType] IN (...)`
+ * and `[System.Tags] CONTAINS '...'` joined with OR, as the search for the user's specs
+ * writes it. A tag matches whole.
+ */
+function specClauseMatches(query: string, type: string, tags: string) {
+  const types = /\[System\.WorkItemType\] IN \(([^)]*)\)/.exec(query)?.[1];
+  const wanted = [...query.matchAll(/\[System\.Tags\] CONTAINS '((?:[^']|'')+)'/g)].map((match) =>
+    match[1]!.replace(/''/g, "'").toLowerCase(),
+  );
+  if (types === undefined && wanted.length === 0) return true;
+  const named = [...(types ?? "").matchAll(/'((?:[^']|'')+)'/g)].map((match) => match[1]!.replace(/''/g, "'"));
+  const itemTags = tags.split(";").map((tag) => tag.trim().toLowerCase());
+  // Types match in any case too, as the real service compares them.
+  return (
+    named.some((name) => name.toLowerCase() === type.toLowerCase()) || wanted.some((tag) => itemTags.includes(tag))
+  );
 }
 
 /** The one-path SVG Azure DevOps answers for an icon. */
@@ -506,12 +529,17 @@ export function createAzureFixture(organizationUrl: string) {
       const ordered = [...items.values()];
       if (wiql.includes("ORDER BY [System.ChangedDate] DESC"))
         ordered.sort((left, right) => changed(right).localeCompare(changed(left)));
+      if (wiql.includes("ORDER BY [System.Id]")) ordered.sort((left, right) => left.id - right.id);
+      const createdByMe = wiql.includes("[System.CreatedBy] = @Me");
       const found = ordered.filter(
         (item) =>
-          item.fields["System.AssignedTo"] !== undefined &&
+          // The connection's own queries find only assigned items here; the search for specs the user created doesn't ask.
+          (createdByMe || item.fields["System.AssignedTo"] !== undefined) &&
           (!wiql.includes("[System.AssignedTo] = @Me") ||
             (item.fields["System.AssignedTo"] as { id?: string }).id === VIEWER) &&
+          (!createdByMe || (item.fields["System.CreatedBy"] as { id?: string } | undefined)?.id === VIEWER) &&
           typeMatches(wiql, String(item.fields["System.WorkItemType"])) &&
+          specClauseMatches(wiql, String(item.fields["System.WorkItemType"]), String(item.fields["System.Tags"] ?? "")) &&
           stateMatches(wiql, String(item.fields["System.State"] ?? "")) &&
           idMatches(wiql, item.id),
       );
@@ -521,12 +549,24 @@ export function createAzureFixture(organizationUrl: string) {
       return json({ workItems: top([...items.keys()].map((id) => ({ id }))) });
     }
     if (method === "POST" && path === "/_apis/wit/workitemsbatch") {
-      const batch = JSON.parse(request.body ?? "{}") as { ids: number[]; fields?: string[]; $expand?: string };
+      const batch = JSON.parse(request.body ?? "{}") as {
+        ids: number[];
+        fields?: string[];
+        $expand?: string;
+        errorPolicy?: string;
+      };
+      // As the real service: at most 200 ids a request.
+      if (batch.ids.length > 200)
+        return json({ message: `The request asks for ${batch.ids.length} work items; the most is 200.` }, 400);
       const children = childrenByParent();
+      // As the real service with `errorPolicy: "omit"`: null in place of an item that is gone or that the token can't read.
+      const unread = batch.ids.find((id) => !items.has(id));
+      if (batch.errorPolicy !== "omit" && unread !== undefined)
+        return json({ message: `TF401232: Work item ${unread} does not exist.` }, 404);
       return json({
-        value: batch.ids
-          .flatMap((id) => (items.has(id) ? [items.get(id)!] : []))
-          .map((item) => workItemJson(item, batch.fields, batch.$expand === "Relations", children)),
+        value: batch.ids.map((id) =>
+          items.has(id) ? workItemJson(items.get(id)!, batch.fields, batch.$expand === "Relations", children) : null,
+        ),
       });
     }
 

@@ -162,6 +162,15 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
+  it("declares that a full sync brings spec trees, and rejects a flag that isn't an object (ajour#1077)", () => {
+    expect(validManifest.capabilities.connector.specTrees).toEqual({});
+    for (const specTrees of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.specTrees = specTrees;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/specTrees/);
+    }
+  });
+
   it("declares the assign capability and rejects a non-boolean one", () => {
     expect(validManifest.capabilities.connector.assign).toBe(true);
 

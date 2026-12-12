@@ -137,7 +137,7 @@ packages:
     version: 0.4.0
 
   '@ajour/plugin-sdk@file:vendor/ajour-plugin-sdk-0.5.0.tgz':
-    resolution: {integrity: sha512-K5hzY4WVJeabTQOwzgwBSw6y7UpQuvc/zfPTM0xGT8MMgpL5vGwOYqke6sKB5nmBJsE2IoJC6Zrs5VWopaq3pw==, tarball: file:vendor/ajour-plugin-sdk-0.5.0.tgz}
+    resolution: {integrity: sha512-xHgCbsllwnWgTXm6OfaA0/VkK3DuvMxqE72x2SZGb8Ld8/EIU8yaYO3fzjUJtxgmh0mhN9v1YqkjBb9/pp9L8A==, tarball: file:vendor/ajour-plugin-sdk-0.5.0.tgz}
     version: 0.5.0
 
   '@jridgewell/sourcemap-codec@1.6.0':

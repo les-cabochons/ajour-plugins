@@ -3,6 +3,7 @@ import type {} from "@ajour/plugin-sdk/globals";
 import type {
   AzureDevOpsQueryScope,
   BacklogPerson,
+  ConnectorContextItem,
   ConnectorImportCandidateInput,
   ConnectorPluginSyncResult,
   ConnectorSyncFieldUpdate,
@@ -12,6 +13,7 @@ import type {
 import { resolveEstimateSyncAction } from "./estimate-sync.ts";
 import { htmlToMarkdown } from "./html-markdown.ts";
 import { describeWorkItem } from "./description.ts";
+import { hiddenTypeClauses } from "./hidden-types.ts";
 import type { TypeOverrides } from "./type-overrides.ts";
 import {
   priorityLevelForValue,
@@ -53,19 +55,24 @@ export interface AzureDevOpsConnectionInput {
   autoSyncIntervalMinutes?: number;
 }
 
-const TASK_WORK_ITEM_TYPE = "Task";
-const BACKLOG_PARENT_WORK_ITEM_TYPES = [
-  "Product Backlog Item",
-  "User Story",
-  "Requirement",
-  "Issue",
-  "Bug",
-] as const;
-const RELEVANT_WORK_ITEM_TYPES = [
-  TASK_WORK_ITEM_TYPE,
-  ...BACKLOG_PARENT_WORK_ITEM_TYPES,
-];
 const MAX_CANDIDATE_NOTE_LENGTH = 4000;
+/** The most work items one `workitemsbatch` request takes. */
+const BATCH_SIZE = 200;
+
+/** Ajour's limits for an item's texts. */
+const MAX_TITLE_LENGTH = 240;
+const MAX_NAME_LENGTH = 120;
+const MAX_OWNER_LENGTH = 240;
+
+/**
+ * Ajour measures a sync result with v8's serializer and refuses one over
+ * 8 MiB (`MAX_PLUGIN_RESULT_BYTES`), failing the whole sync. Context items
+ * fill at most a quarter of that, and never take the result past three
+ * quarters, so a sync never fails because of them.
+ */
+const RESULT_LIMIT_BYTES = 8 * 1024 * 1024;
+const CONTEXT_BUDGET_BYTES = RESULT_LIMIT_BYTES / 4;
+const RESULT_BUDGET_BYTES = (RESULT_LIMIT_BYTES * 3) / 4;
 
 interface AzureWiqlResponse {
   workItems?: Array<{
@@ -108,9 +115,12 @@ interface AzureDevOpsImportFetchResult {
 }
 
 interface AzureDevOpsSyncContext {
+  /** The candidates: the open work items the query found, or the ones asked for. */
   items: ConnectorImportCandidateInput[];
   itemsBySourceId: Map<string, ConnectorImportCandidateInput>;
-  /** Every fetched work item, open or not, with its state category. */
+  /** The candidates' work items, in the order of `items`. */
+  candidateItems: AzureWorkItem[];
+  /** Every fetched work item, open or not, with its state category: the query's and the candidates' parents. */
   allItems: Map<number, AzureWorkItem>;
   stateInfo: Map<number, AzureStateInfo>;
   resolver: ReturnType<typeof createStateCategoryResolver>;
@@ -157,6 +167,20 @@ const BASE_REQUESTED_WORK_ITEM_FIELDS = [
   "System.AssignedTo",
   "System.Tags",
   "System.IterationPath",
+  "System.TeamProject",
+  "System.WorkItemType",
+] as const;
+
+/**
+ * What a context item needs of a work item, with the tags a done item
+ * reports: no description.
+ */
+const CONTEXT_WORK_ITEM_FIELDS = [
+  "System.Id",
+  "System.Title",
+  "System.State",
+  "System.AssignedTo",
+  "System.Tags",
   "System.TeamProject",
   "System.WorkItemType",
 ] as const;
@@ -300,13 +324,16 @@ function parseEstimateValue(value: unknown): number | undefined {
   return undefined;
 }
 
-function clampNote(value: string) {
+/** The text cut to `max` characters, ending in "...", as Ajour takes it. */
+function clampText(value: string, max: number) {
   const trimmed = value.trim();
-  if (trimmed.length <= MAX_CANDIDATE_NOTE_LENGTH) {
-    return trimmed;
-  }
+  return trimmed.length <= max
+    ? trimmed
+    : `${trimmed.slice(0, max - 3).trimEnd()}...`;
+}
 
-  return `${trimmed.slice(0, MAX_CANDIDATE_NOTE_LENGTH - 3).trimEnd()}...`;
+function clampNote(value: string) {
+  return clampText(value, MAX_CANDIDATE_NOTE_LENGTH);
 }
 
 export function getProjectName(workItem: AzureWorkItem) {
@@ -329,36 +356,18 @@ function parseRelatedWorkItemId(
   return Number(match[1]);
 }
 
-function isTask(workItemType: string | undefined) {
-  return workItemType === TASK_WORK_ITEM_TYPE;
-}
-
-function isBacklogParentType(workItemType: string | undefined) {
-  return Boolean(
-    workItemType &&
-    BACKLOG_PARENT_WORK_ITEM_TYPES.includes(
-      workItemType as (typeof BACKLOG_PARENT_WORK_ITEM_TYPES)[number],
-    ),
-  );
-}
-
-function buildWorkItemTypeFilter() {
-  return RELEVANT_WORK_ITEM_TYPES.map(
-    (type) => `[System.WorkItemType] = '${type.replace(/'/g, "''")}'`,
-  ).join("\n      OR ");
-}
-
+/** Every work item type but the hidden and test ones, in the connection's scope. */
 function buildBaseWiqlQuery(
   queryScope: AzureDevOpsConnectionInput["queryScope"],
 ) {
-  const assignedClause =
-    queryScope === "assigned_to_me" ? "\n  AND [System.AssignedTo] = @Me" : "";
+  const clauses = [
+    ...hiddenTypeClauses(),
+    ...(queryScope === "assigned_to_me" ? ["[System.AssignedTo] = @Me"] : []),
+  ];
 
   return `SELECT [System.Id]
 FROM WorkItems
-WHERE (
-      ${buildWorkItemTypeFilter()}
-  )${assignedClause}
+WHERE ${clauses.join("\n  AND ")}
 ORDER BY [System.ChangedDate] DESC`;
 }
 
@@ -750,21 +759,30 @@ function mergeWorkItemBatchResponses(
   });
 }
 
+/**
+ * The work items, 200 to a batch, with `baseFields` and `additionalFields`,
+ * and their links unless `relations` is false. Ids the token can't read are
+ * left out.
+ */
 async function fetchWorkItems(
   config: AzureDevOpsConnectionInput,
   ids: number[],
   additionalFields: string[] = [],
+  {
+    baseFields = BASE_REQUESTED_WORK_ITEM_FIELDS,
+    relations = true,
+  }: { baseFields?: readonly string[]; relations?: boolean } = {},
 ): Promise<AzureWorkItem[]> {
   if (ids.length === 0) {
     return [];
   }
 
   const requestedFields = Array.from(
-    new Set([...BASE_REQUESTED_WORK_ITEM_FIELDS, ...additionalFields]),
+    new Set([...baseFields, ...additionalFields]),
   );
 
   const results = await Promise.all(
-    chunkValues(ids, 200).map(async (chunk) => {
+    chunkValues(ids, BATCH_SIZE).map(async (chunk) => {
       // Azure DevOps rejects combining `fields` with `$expand: "Relations"` for workitemsbatch.
       const [fieldResponse, relationResponse] = await Promise.all([
         requestAzureDevOps<AzureWorkItemBatchResponse>(
@@ -780,25 +798,27 @@ async function fetchWorkItems(
             }),
           },
         ),
-        requestAzureDevOps<AzureWorkItemBatchResponse>(
-          config,
-          "/_apis/wit/workitemsbatch",
-          {
-            method: "POST",
-            query: { "api-version": "7.1" },
-            body: JSON.stringify({
-              ids: chunk,
-              errorPolicy: "omit",
-              $expand: "Relations",
-            }),
-          },
-        ),
+        relations
+          ? requestAzureDevOps<AzureWorkItemBatchResponse>(
+              config,
+              "/_apis/wit/workitemsbatch",
+              {
+                method: "POST",
+                query: { "api-version": "7.1" },
+                body: JSON.stringify({
+                  ids: chunk,
+                  errorPolicy: "omit",
+                  $expand: "Relations",
+                }),
+              },
+            )
+          : undefined,
       ]);
 
       return mergeWorkItemBatchResponses(
         chunk,
         fieldResponse.value ?? [],
-        relationResponse.value ?? [],
+        relationResponse?.value ?? [],
       );
     }),
   );
@@ -950,11 +970,37 @@ export function tagsOf(value: unknown): { name: string }[] {
   return labels.slice(0, 100);
 }
 
+/** The texts every item carries, clamped to Ajour's limits; null without a title or a type. */
+function itemTexts(workItem: AzureWorkItem) {
+  const title = normalizeDisplayValue(workItem.fields?.["System.Title"]);
+  const workItemType = normalizeDisplayValue(
+    workItem.fields?.["System.WorkItemType"],
+  );
+  if (!title || !workItemType) return null;
+  const state = normalizeDisplayValue(workItem.fields?.["System.State"]);
+  const assignedTo = normalizeDisplayValue(
+    workItem.fields?.["System.AssignedTo"],
+  );
+  return {
+    title: clampText(title, MAX_TITLE_LENGTH),
+    workItemType: clampText(workItemType, MAX_NAME_LENGTH),
+    ...(state ? { state: clampText(state, MAX_NAME_LENGTH) } : {}),
+    ...(assignedTo
+      ? { assignedTo: clampText(assignedTo, MAX_OWNER_LENGTH) }
+      : {}),
+  };
+}
+
+/**
+ * A candidate: an open work item of the query, of any type. Its parent link
+ * is the parent's own source id, when the sync could read the parent. The
+ * flat values are for an older Ajour, which still reads them: depth 0,
+ * selectable, no children.
+ */
 function mapWorkItemToCandidate(
   config: AzureDevOpsConnectionInput,
   workItem: AzureWorkItem,
   allItems: Map<number, AzureWorkItem>,
-  baseCandidateIds: Set<number>,
   stateInfo: Map<number, AzureStateInfo>,
   localSourceIds: ReadonlyMap<number, string>,
   fieldReferences?: {
@@ -964,14 +1010,10 @@ function mapWorkItemToCandidate(
     completedEstimateFieldReferenceName?: string;
   },
 ): ConnectorImportCandidateInput | null {
-  const title = normalizeDisplayValue(workItem.fields?.["System.Title"]);
-  const state = normalizeDisplayValue(workItem.fields?.["System.State"]);
-  const workItemType = normalizeDisplayValue(
-    workItem.fields?.["System.WorkItemType"],
-  );
-  const assignedTo = normalizeDisplayValue(
-    workItem.fields?.["System.AssignedTo"],
-  );
+  const texts = itemTexts(workItem);
+  if (!texts || stateInfo.get(workItem.id)?.done) {
+    return null;
+  }
   const assignee = assigneeOf(workItem.fields?.["System.AssignedTo"]);
   const labels = tagsOf(workItem.fields?.["System.Tags"]);
   const projectName = getProjectName(workItem);
@@ -983,130 +1025,49 @@ function mapWorkItemToCandidate(
         ),
       )
     : undefined;
-  const originalEstimateHours =
-    fieldReferences?.originalEstimateFieldReferenceName
-      ? parseEstimateValue(
-          workItem.fields?.[fieldReferences.originalEstimateFieldReferenceName],
-        )
+  const estimate = (referenceName: string | undefined) =>
+    referenceName
+      ? parseEstimateValue(workItem.fields?.[referenceName])
       : undefined;
-  const remainingEstimateHours =
-    fieldReferences?.remainingEstimateFieldReferenceName
-      ? parseEstimateValue(
-          workItem.fields?.[
-            fieldReferences.remainingEstimateFieldReferenceName
-          ],
-        )
-      : undefined;
-  const completedEstimateHours =
-    fieldReferences?.completedEstimateFieldReferenceName
-      ? parseEstimateValue(
-          workItem.fields?.[
-            fieldReferences.completedEstimateFieldReferenceName
-          ],
-        )
-      : undefined;
-
-  const isOpen = (item: AzureWorkItem) => !stateInfo.get(item.id)?.done;
-  if (!title || !workItemType || !isOpen(workItem)) {
-    return null;
-  }
-  const stateCategory = stateInfo.get(workItem.id)?.category;
-
-  const isBaseCandidate = baseCandidateIds.has(workItem.id);
-  const selectable = isBaseCandidate;
-  const sourceUrl = buildSourceUrl(config, workItem);
-  const sourceId = resolveSourceId(config, workItem, localSourceIds);
-
-  if (isTask(workItemType)) {
-    const parentId = getParentId(workItem);
-    const parent = parentId ? allItems.get(parentId) : undefined;
-    const parentTitle = normalizeDisplayValue(parent?.fields?.["System.Title"]);
-    const hasImportableParent = Boolean(
-      parent && parentTitle && isOpen(parent),
-    );
-
-    return {
-      source: "azure_devops",
-      connectionId: config.id,
-      connectionLabel: config.label,
-      tenantLabel: config.tenantLabel,
-      sourceId,
-      externalId: String(workItem.id),
-      sourceUrl,
-      title,
-      note: buildCandidateNote(workItem),
-      description: describeWorkItem(workItem),
-      projectName,
-      workItemType,
-      state,
-      stateCategory,
-      stateDone: false,
-      assignedTo,
-      ...(assignee ? { assignee } : {}),
-      labels,
-      priority,
-      originalEstimateHours,
-      remainingEstimateHours,
-      completedEstimateHours,
-      parentSourceId:
-        hasImportableParent && parent
-          ? resolveSourceId(config, parent, localSourceIds)
-          : undefined,
-      parentTitle: hasImportableParent ? parentTitle : undefined,
-      depth: hasImportableParent ? 1 : 0,
-      selectable,
-      selected: selectable,
-      childCount: 0,
-    };
-  }
-
-  if (!isBacklogParentType(workItemType)) {
-    return null;
-  }
-
-  const includedChildCount = getChildIds(workItem).filter((childId) => {
-    if (!baseCandidateIds.has(childId)) {
-      return false;
-    }
-
-    const child = allItems.get(childId);
-    const childType = normalizeDisplayValue(
-      child?.fields?.["System.WorkItemType"],
-    );
-    return Boolean(child && isTask(childType) && isOpen(child));
-  }).length;
-
-  if (!selectable && includedChildCount === 0) {
-    return null;
-  }
+  const parentId = getParentId(workItem);
+  const parent = parentId === null ? undefined : allItems.get(parentId);
 
   return {
     source: "azure_devops",
     connectionId: config.id,
     connectionLabel: config.label,
     tenantLabel: config.tenantLabel,
-    sourceId,
+    sourceId: resolveSourceId(config, workItem, localSourceIds),
     externalId: String(workItem.id),
-    sourceUrl,
-    title,
+    sourceUrl: buildSourceUrl(config, workItem),
+    title: texts.title,
     note: buildCandidateNote(workItem),
     description: describeWorkItem(workItem),
     projectName,
-    workItemType,
-    state,
-    stateCategory,
+    workItemType: texts.workItemType,
+    state: texts.state,
+    stateCategory: stateInfo.get(workItem.id)?.category,
     stateDone: false,
-    assignedTo,
+    assignedTo: texts.assignedTo,
     ...(assignee ? { assignee } : {}),
     labels,
     priority,
-    originalEstimateHours,
-    remainingEstimateHours,
-    completedEstimateHours,
+    originalEstimateHours: estimate(
+      fieldReferences?.originalEstimateFieldReferenceName,
+    ),
+    remainingEstimateHours: estimate(
+      fieldReferences?.remainingEstimateFieldReferenceName,
+    ),
+    completedEstimateHours: estimate(
+      fieldReferences?.completedEstimateFieldReferenceName,
+    ),
+    parentSourceId: parent
+      ? resolveSourceId(config, parent, localSourceIds)
+      : undefined,
     depth: 0,
-    selectable,
-    selected: selectable,
-    childCount: includedChildCount,
+    selectable: true,
+    selected: true,
+    childCount: 0,
   };
 }
 
@@ -1149,6 +1110,7 @@ async function fetchAzureDevOpsSyncContext(
     return {
       items: [],
       itemsBySourceId: new Map(),
+      candidateItems: [],
       allItems: new Map(),
       stateInfo: new Map(),
       resolver,
@@ -1171,35 +1133,31 @@ async function fetchAzureDevOpsSyncContext(
   const baseItems = await fetchWorkItems(config, baseIds, additionalFields);
   const baseCandidateIds = new Set(baseItems.map((item) => item.id));
 
-  const parentContextIds = new Set<number>();
+  // Each parent outside the query, so a candidate's parent link can name its project.
+  const parentIds = new Set<number>();
   for (const workItem of baseItems) {
-    const workItemType = normalizeDisplayValue(
-      workItem.fields?.["System.WorkItemType"],
-    );
-    if (!isTask(workItemType)) {
-      continue;
-    }
-
     const parentId = getParentId(workItem);
-    if (parentId && !baseCandidateIds.has(parentId)) {
-      parentContextIds.add(parentId);
+    if (parentId !== null && !baseCandidateIds.has(parentId)) {
+      parentIds.add(parentId);
     }
   }
 
-  const parentContextItems = await fetchWorkItems(
+  const parentItems = await fetchWorkItems(
     config,
-    Array.from(parentContextIds),
-    additionalFields,
+    Array.from(parentIds),
+    contextEstimateFields(fields),
+    { baseFields: CONTEXT_WORK_ITEM_FIELDS },
   );
   const allItems = new Map<number, AzureWorkItem>(
-    [...baseItems, ...parentContextItems].map(
-      (item) => [item.id, item] as const,
-    ),
+    [...baseItems, ...parentItems].map((item) => [item.id, item] as const),
   );
 
   const stateInfo = await describeWorkItemStates(resolver, allItems.values());
-  const candidatesBySourceId = new Map<string, ConnectorImportCandidateInput>();
-  for (const workItem of allItems.values()) {
+  const candidates: {
+    item: ConnectorImportCandidateInput;
+    workItem: AzureWorkItem;
+  }[] = [];
+  for (const workItem of baseItems) {
     const estimateFields = estimateFieldsFor(
       fields,
       normalizeDisplayValue(workItem.fields?.["System.WorkItemType"]),
@@ -1208,7 +1166,6 @@ async function fetchAzureDevOpsSyncContext(
       config,
       workItem,
       allItems,
-      baseCandidateIds,
       stateInfo,
       localSourceIds,
       {
@@ -1221,43 +1178,213 @@ async function fetchAzureDevOpsSyncContext(
           estimateFields.completedEstimateField?.resolvedReferenceName,
       },
     );
-    if (!candidate) {
-      continue;
-    }
-
-    candidatesBySourceId.set(candidate.sourceId, candidate);
+    if (candidate) candidates.push({ item: candidate, workItem });
   }
 
-  const items = Array.from(candidatesBySourceId.values()).sort(
-    (left, right) => {
-      if (left.connectionId !== right.connectionId) {
-        return left.connectionId.localeCompare(right.connectionId);
-      }
+  candidates.sort(({ item: left }, { item: right }) => {
+    if (left.connectionId !== right.connectionId) {
+      return left.connectionId.localeCompare(right.connectionId);
+    }
 
-      if (left.depth !== right.depth) {
-        return left.depth - right.depth;
-      }
+    if ((left.parentSourceId ?? "") !== (right.parentSourceId ?? "")) {
+      return (left.parentSourceId ?? "").localeCompare(
+        right.parentSourceId ?? "",
+      );
+    }
 
-      if ((left.parentSourceId ?? "") !== (right.parentSourceId ?? "")) {
-        return (left.parentSourceId ?? "").localeCompare(
-          right.parentSourceId ?? "",
-        );
-      }
-
-      return left.title.localeCompare(right.title);
-    },
-  );
+    return left.title.localeCompare(right.title);
+  });
+  const items = candidates.map(({ item }) => item);
 
   return {
     items,
     itemsBySourceId: new Map(
       items.map((item) => [item.sourceId, item] as const),
     ),
+    candidateItems: candidates.map(({ workItem }) => workItem),
     allItems,
     stateInfo,
     resolver,
     fields,
   };
+}
+
+/** The remaining estimate field of each type, which a context item reports. */
+function contextEstimateFields(fields: AzureMappedFields) {
+  return [
+    ...new Set(
+      [fields, ...fields.estimateFieldsByType.values()].map(
+        (estimateFields) =>
+          estimateFields.remainingEstimateField?.resolvedReferenceName,
+      ),
+    ),
+  ].filter((value): value is string => Boolean(value));
+}
+
+/**
+ * About what v8's serializer writes for a plain value: its JSON, plus a byte
+ * per character of each string with a character past Latin-1, which v8
+ * writes at two bytes per character.
+ */
+function serializedBytes(value: unknown) {
+  let wide = 0;
+  const json = JSON.stringify(value, (_key, field: unknown) => {
+    if (typeof field === "string" && /[^\u0000-\u00ff]/.test(field))
+      wide += field.length;
+    return field;
+  });
+  return (json?.length ?? 0) + wide;
+}
+
+/** A work item as a context item: a source item Ajour opens in Azure DevOps. */
+function mapWorkItemToContextItem(
+  config: AzureDevOpsConnectionInput,
+  workItem: AzureWorkItem,
+  info: AzureStateInfo | undefined,
+  fields: AzureMappedFields,
+  localSourceIds: ReadonlyMap<number, string>,
+  parentSourceId: string | undefined,
+): ConnectorContextItem | null {
+  const texts = itemTexts(workItem);
+  if (!texts) return null;
+  const remainingField = estimateFieldsFor(fields, texts.workItemType)
+    .remainingEstimateField?.resolvedReferenceName;
+  const remainingEstimateHours = remainingField
+    ? parseEstimateValue(workItem.fields?.[remainingField])
+    : undefined;
+  return {
+    sourceId: resolveSourceId(config, workItem, localSourceIds),
+    externalId: String(workItem.id),
+    sourceUrl: buildSourceUrl(config, workItem),
+    ...texts,
+    stateDone: info?.done ?? false,
+    ...(parentSourceId ? { parentSourceId } : {}),
+    ...(remainingEstimateHours !== undefined ? { remainingEstimateHours } : {}),
+  };
+}
+
+/**
+ * Each candidate's direct parent and direct children that are not candidates
+ * themselves, once each, whatever their type, state or owner, up to `budget`
+ * bytes: the parents first, then the children. The parents came with the
+ * candidates; the children are read a batch at a time, until the budget is
+ * full. A parent links to its own parent only when the result holds that
+ * one too, as a candidate or a context item. A child left out still opens
+ * from its parent in Azure DevOps.
+ */
+async function fetchContextItems(
+  config: AzureDevOpsConnectionInput,
+  syncContext: AzureDevOpsSyncContext,
+  localSourceIds: ReadonlyMap<number, string>,
+  candidateIds: ReadonlySet<number>,
+  budget: number,
+): Promise<ConnectorContextItem[]> {
+  const fetchedItems = new Map(syncContext.allItems);
+  const stateInfo = new Map(syncContext.stateInfo);
+  const queued = new Set(candidateIds);
+  const sent = new Set(candidateIds);
+  const items: ConnectorContextItem[] = [];
+  /** Each parent context item's own parent, linked once the result is known. */
+  const grandparents = new Map<ConnectorContextItem, number>();
+  const leftOut = { parents: 0, children: 0 };
+  let bytes = 0;
+  const sourceIdOf = (id: number) => {
+    const workItem = fetchedItems.get(id);
+    return workItem
+      ? resolveSourceId(config, workItem, localSourceIds)
+      : undefined;
+  };
+  /** Adds the item within the budget, counting its parent link even if it goes later. */
+  const addWithinBudget = (
+    workItem: AzureWorkItem,
+    parentSourceId: string | undefined,
+    kind: keyof typeof leftOut,
+  ) => {
+    const item = mapWorkItemToContextItem(
+      config,
+      workItem,
+      stateInfo.get(workItem.id),
+      syncContext.fields,
+      localSourceIds,
+      parentSourceId,
+    );
+    if (!item) return undefined;
+    const size = serializedBytes(item);
+    if (bytes + size > budget) {
+      leftOut[kind] += 1;
+      return undefined;
+    }
+    bytes += size;
+    items.push(item);
+    sent.add(workItem.id);
+    return item;
+  };
+
+  for (const candidate of syncContext.candidateItems) {
+    const parentId = getParentId(candidate);
+    const parent = parentId === null ? undefined : fetchedItems.get(parentId);
+    if (!parent || queued.has(parent.id)) continue;
+    queued.add(parent.id);
+    const grandparentId = getParentId(parent);
+    const item = addWithinBudget(
+      parent,
+      grandparentId === null ? undefined : sourceIdOf(grandparentId),
+      "parents",
+    );
+    if (item?.parentSourceId) grandparents.set(item, grandparentId!);
+  }
+
+  const children: { id: number; parentSourceId: string | undefined }[] = [];
+  for (const candidate of syncContext.candidateItems) {
+    for (const id of getChildIds(candidate)) {
+      if (queued.has(id)) continue;
+      queued.add(id);
+      children.push({ id, parentSourceId: sourceIdOf(candidate.id) });
+    }
+  }
+  const remainingFields = contextEstimateFields(syncContext.fields);
+  for (let start = 0; start < children.length; start += BATCH_SIZE) {
+    const batch = children.slice(start, start + BATCH_SIZE);
+    if (bytes >= budget) {
+      leftOut.children += batch.length;
+      continue;
+    }
+    const fetched = await fetchWorkItems(
+      config,
+      batch.map(({ id }) => id).filter((id) => !fetchedItems.has(id)),
+      remainingFields,
+      { baseFields: CONTEXT_WORK_ITEM_FIELDS, relations: false },
+    );
+    for (const [id, info] of await describeWorkItemStates(
+      syncContext.resolver,
+      fetched,
+    )) {
+      stateInfo.set(id, info);
+    }
+    for (const workItem of fetched) fetchedItems.set(workItem.id, workItem);
+    for (const { id, parentSourceId } of batch) {
+      const workItem = fetchedItems.get(id);
+      if (workItem) addWithinBudget(workItem, parentSourceId, "children");
+    }
+  }
+
+  // A parent's own parent that the result doesn't hold would link to nothing.
+  for (const [item, grandparentId] of grandparents) {
+    if (!sent.has(grandparentId)) delete item.parentSourceId;
+  }
+
+  const notes = [
+    leftOut.children ? `${leftOut.children} child work items` : "",
+    leftOut.parents ? `${leftOut.parents} parent work items` : "",
+  ].filter(Boolean);
+  if (notes.length) {
+    // A sync result has no place for a notice, so the plugin's log says it.
+    console.warn(
+      `The Azure DevOps sync left out ${notes.join(" and ")} to stay within Ajour's result limit. ` +
+        "They still open from their work items in Azure DevOps.",
+    );
+  }
+  return items;
 }
 
 function buildAzureEstimateFieldUpdate(
@@ -1592,8 +1719,9 @@ async function findDoneWorkItems(
   syncContext: AzureDevOpsSyncContext,
   workItems: ConnectorSyncWorkItem[],
 ): Promise<ConnectorImportCandidateInput[]> {
+  const localSourceIds = indexLocalSourceIds(config, workItems);
   const localIds = new Map<number, string>();
-  for (const [id, sourceId] of indexLocalSourceIds(config, workItems)) {
+  for (const [id, sourceId] of localSourceIds) {
     if (!syncContext.itemsBySourceId.has(sourceId)) {
       localIds.set(id, sourceId);
     }
@@ -1623,6 +1751,8 @@ async function findDoneWorkItems(
       continue;
     }
 
+    const parentId = getParentId(workItem);
+    const parent = parentId === null ? undefined : candidates.get(parentId);
     doneItems.push({
       source: "azure_devops",
       connectionId: config.id,
@@ -1631,18 +1761,29 @@ async function findDoneWorkItems(
       sourceId,
       externalId: String(id),
       sourceUrl: buildSourceUrl(config, workItem),
-      title:
-        normalizeDisplayValue(workItem.fields?.["System.Title"]) ?? `#${id}`,
+      ...(itemTexts(workItem) ?? {
+        title: clampText(
+          normalizeDisplayValue(workItem.fields?.["System.Title"]) ?? `#${id}`,
+          MAX_TITLE_LENGTH,
+        ),
+        workItemType: clampText(
+          normalizeDisplayValue(workItem.fields?.["System.WorkItemType"]) ??
+            "Work item",
+          MAX_NAME_LENGTH,
+        ),
+      }),
       projectName: getProjectName(workItem),
-      workItemType:
-        normalizeDisplayValue(workItem.fields?.["System.WorkItemType"]) ??
-        "Work item",
-      state: normalizeDisplayValue(workItem.fields?.["System.State"]),
       stateCategory: info.category,
       stateDone: true,
       labels: tagsOf(workItem.fields?.["System.Tags"]),
+      ...(parent
+        ? { parentSourceId: resolveSourceId(config, parent, localSourceIds) }
+        : {}),
+      // Selectable: Ajour archives done items and never stages them, and
+      // one with source items reads a not-selectable candidate as a
+      // context item, which it never archives.
       depth: 0,
-      selectable: false,
+      selectable: true,
       selected: false,
       childCount: 0,
     });
@@ -1655,9 +1796,10 @@ export async function syncAzureDevOpsConnection(
   workItems: ConnectorSyncWorkItem[] = [],
   options?: { sourceIds?: string[] },
 ): Promise<ConnectorPluginSyncResult> {
+  const localSourceIds = indexLocalSourceIds(config, workItems);
   const syncContext = await fetchAzureDevOpsSyncContext(
     config,
-    indexLocalSourceIds(config, workItems),
+    localSourceIds,
     options?.sourceIds,
   );
   const workItemUpdates = await buildAzureWorkItemUpdates(
@@ -1665,10 +1807,25 @@ export async function syncAzureDevOpsConnection(
     syncContext,
     workItems,
   );
-  // Last, so the sync's earlier requests keep their order.
+  // After the write-back, so the sync's earlier requests keep their order.
   const doneItems = await findDoneWorkItems(config, syncContext, workItems);
-  return {
-    items: [...syncContext.items, ...doneItems],
-    workItemUpdates,
-  };
+  const items = [...syncContext.items, ...doneItems];
+  // Last: the context fills what the candidates leave of the budget, and a
+  // done item that is also a parent or child comes once, as a candidate.
+  const candidateIds = new Set(items.map((item) => Number(item.externalId)));
+  const budget = Math.max(
+    0,
+    Math.min(
+      CONTEXT_BUDGET_BYTES,
+      RESULT_BUDGET_BYTES - serializedBytes({ items, workItemUpdates }),
+    ),
+  );
+  const contextItems = await fetchContextItems(
+    config,
+    syncContext,
+    localSourceIds,
+    candidateIds,
+    budget,
+  );
+  return { items, contextItems, workItemUpdates };
 }

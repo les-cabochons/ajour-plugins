@@ -11,6 +11,7 @@ import type {
   ConnectorItemTypesRequest,
   ConnectorItemTypesResult,
 } from "./contract.ts";
+import { isHiddenTypeName } from "./hidden-types.ts";
 
 /*
  * What Ajour's connection form shows for each work item type: its icon, its
@@ -19,19 +20,6 @@ import type {
  * icon is one more request, on the organization address. Ajour runs each
  * call in a worker of its own, so nothing is kept between calls.
  */
-
-/** Types nobody files by hand: hidden in every process, or for test management. */
-const HIDDEN_TYPES = new Set([
-  "code review request",
-  "code review response",
-  "feedback request",
-  "feedback response",
-  "shared parameter",
-  "shared steps",
-  "test case",
-  "test plan",
-  "test suite",
-]);
 
 /** The fields to propose for each estimate field, best first, by display name. */
 const ESTIMATE_SUGGESTIONS: Record<string, readonly string[]> = {
@@ -120,7 +108,7 @@ async function readProjectTypes(
   );
   const visible = (response.value ?? []).filter(
     (type) =>
-      type.name?.trim() && !type.isDisabled && !HIDDEN_TYPES.has(typeKey(type.name)),
+      type.name?.trim() && !type.isDisabled && !isHiddenTypeName(type.name),
   );
   // One request per distinct icon and colour.
   const icons = new Map<string, Promise<string | undefined>>();

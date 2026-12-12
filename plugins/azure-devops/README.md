@@ -160,6 +160,43 @@ in. The broker follows a redirect only within the organization's origin and to
 an endpoint above, and hands any other back as it is without following it, so
 the plugin still tells the user the token was rejected.
 
+## Types, parents and subitems
+
+A sync queries every work item type except the hidden and test ones
+(les-cabochons/ajour#364): test cases, test plans and suites, shared steps
+and parameters, and code review and feedback requests and responses. The
+WIQL query leaves out each type in Azure DevOps' hidden types category and
+in the test, code review and feedback categories, then the same types by
+name. WIQL matches a category a server lacks to no type, without an error,
+so the names cover a server whose categories don't hold them. A Feature, an
+Epic or a custom type syncs like a Task. The query still returns at most
+200 work items.
+
+Each synced work item links to its parent, whatever its type, by the
+parent's own source id, built from the parent's project. A parent the token
+can't read leaves the link out. The parent and all the item's children,
+through the hierarchy links, come as `contextItems` when they aren't synced
+items themselves, whatever their type, state or owner, done ones included.
+Each comes once, with its owner's display name and remaining estimate, and
+no description. A parent links to its own parent only when the result holds
+that one too. The done lookups and the estimate write-back read synced items
+only, and a done item that is also a parent or child comes once, as a done
+item, with its parent link. Children are read 200 to a batch, after the rest
+of the sync.
+
+The context never makes a sync fail. Ajour refuses a sync result over
+8 MiB, so context items fill at most 2 MiB, and never take the result past
+6 MiB: the parents first, then as many children as fit. The plugin stops
+reading children once the budget is full. A child left out still opens from
+its parent in Azure DevOps, and the plugin's log says how many were left
+out. In a test with 200 synced items of 60 children each, with long titles,
+a context item takes about 650 bytes, so about 3,100 fit.
+
+Synced items stay flat for an Ajour that reads the older fields: `depth` 0,
+`selectable` true, done items included, and `childCount` 0. Titles, done
+items' included, are cut to Ajour's 240 characters. An Ajour without source items ignores
+`contextItems`.
+
 ## Settle support
 
 Its connector capability lists the item's work item type states and can write state, priority and assignee

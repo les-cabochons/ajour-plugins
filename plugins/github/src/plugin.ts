@@ -1,7 +1,9 @@
 import type {} from "@ajour/plugin-sdk/globals";
-import type { PluginModule } from "@ajour/plugin-sdk";
+import type { PluginConnection, PluginModule } from "@ajour/plugin-sdk";
+import { listIssueActivity } from "./activity.ts";
 import { listIssueComments, postIssueComment } from "./comments.ts";
 import { buildGitHubConfig } from "./config.ts";
+import type { BacklogItemActivityRequest, BacklogItemActivityResult } from "./contract.ts";
 import { readIssueDescription, writeIssueDescription } from "./description-source.ts";
 import { fetchViewer, GitHubClient, syncPullRequests as syncGitHubPullRequests } from "./github.ts";
 import { listIssueSettleStates, syncIssues, writeIssueSettle } from "./issues.ts";
@@ -141,6 +143,15 @@ export const readDescription: NonNullable<PluginModule["readDescription"]> = asy
 /** A page of the issue's comments, for Ajour's item page. */
 export const listItemComments: NonNullable<PluginModule["listItemComments"]> = async (connection, request) =>
   await listIssueComments(buildGitHubConfig(connection), request);
+
+/**
+ * The issue's creation, closes, reopens and assignee changes, newest first,
+ * for Ajour's backlog peek. The SDK's module type doesn't name it yet.
+ */
+export const listItemActivity = async (
+  connection: PluginConnection,
+  request: BacklogItemActivityRequest,
+): Promise<BacklogItemActivityResult> => await listIssueActivity(buildGitHubConfig(connection), request);
 
 /** Posts a comment on the issue at once, as Markdown. */
 export const postItemComment: NonNullable<PluginModule["postItemComment"]> = async (connection, request) =>

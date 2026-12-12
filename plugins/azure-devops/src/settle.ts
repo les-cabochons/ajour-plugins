@@ -135,6 +135,8 @@ export async function writeAzureSettle(
     state,
     stateCategory: info.category,
     stateDone: info.done,
+    // The revision the write made, which the item's activity names too.
+    ...(updated.rev !== undefined ? { revision: String(updated.rev) } : {}),
     priority: priorityField
       ? priorityLevelForValue(
           config.priorityLevels,

@@ -227,6 +227,7 @@ describe("network declaration", () => {
       "GET /*/_apis/wit/workitemtypes/*/fields [readBacklog]",
       "GET /*/_apis/wit/workitemtypes [readBacklog]",
       "GET /_apis/wit/workitemicons/* [readBacklog]",
+      "GET /_apis/wit/workItems/*/updates [readBacklog]",
       "GET /*/_apis/wit/workItems/*/comments [readBacklog]",
       "POST /*/_apis/wit/workItems/*/comments [editWorkItems]",
       "GET /*/_apis/wit/workItems/*/comments/* [readBacklog]",

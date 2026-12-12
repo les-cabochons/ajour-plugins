@@ -14,6 +14,11 @@ import {
   validateAzureDevOpsConnection,
 } from "./azure-devops.ts";
 import { listAzureSettleStates, writeAzureSettle } from "./settle.ts";
+import { listAzureItemActivity } from "./activity.ts";
+import type {
+  BacklogItemActivityRequest,
+  BacklogItemActivityResult,
+} from "./contract.ts";
 import { describeAzureItemTypes } from "./item-types.ts";
 import { readAzureDescription } from "./description-source.ts";
 import { writeAzureDescription } from "./description-write.ts";
@@ -348,6 +353,17 @@ export const writeSettle: NonNullable<PluginModule["writeSettle"]> = async (
   connection,
   request,
 ) => await writeAzureSettle(buildAzureConfig(connection), request);
+
+/**
+ * A work item's creation and its state and assignee changes, newest first,
+ * for Ajour's backlog peek. The SDK's module type doesn't name it yet.
+ */
+export async function listItemActivity(
+  connection: PluginConnection,
+  request: BacklogItemActivityRequest,
+): Promise<BacklogItemActivityResult> {
+  return await listAzureItemActivity(buildAzureConfig(connection), request);
+}
 
 /** A page of a work item's comments for Ajour's item page. */
 export const listItemComments: NonNullable<

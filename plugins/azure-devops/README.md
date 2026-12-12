@@ -358,6 +358,7 @@ pull requests automatically** is on, separately from **Auto sync to backlog**.
 | Checks                  | Build and Status policy evaluations.                                                                                                                           |
 | Approvals               | Each reviewer's vote, people and groups, except those who declined, with whether the reviewer is required.                                                     |
 | Mergeability            | The pull request's merge status.                                                                                                                               |
+| Merging on its own      | An active pull request with auto-complete set (`autoCompleteSetBy`).                                                                                           |
 | Clone addresses         | The repository's `remoteUrl` and `sshUrl` when the response has them, or else its HTTPS address under the organization and, on Azure DevOps Services, its SSH one. |
 | Head branch and fork    | `sourceRefName`, and `forkSource` for a pull request from a fork, with the fork's addresses.                                                                    |
 | Branches                | `targetRefName` and `sourceRefName`, without `refs/heads/`, so Deck finds stacked pull requests; no source branch for a fork without its repository.                                                               |

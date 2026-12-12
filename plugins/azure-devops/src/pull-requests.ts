@@ -227,6 +227,8 @@ export interface AzurePullRequest {
    * after that completion failed, so only a newer one proves a new try.
    */
   completionQueueTime?: string;
+  /** Who set auto-complete, while it is set: the pull request completes once its policies pass. */
+  autoCompleteSetBy?: AzureIdentity;
   lastMergeSourceCommit?: { commitId: string };
   /** The merge commit, once the pull request completed. */
   lastMergeCommit?: { commitId: string };
@@ -677,6 +679,8 @@ export function toPullRequestFacts(
     mergeability: mergeability(pullRequest.mergeStatus),
     approvals: toApprovals(pullRequest, context),
     ...(details.labels ? { labels: toLabels(details.labels) } : {}),
+    // Deck tells a pull request set to complete on its own.
+    merging: pullRequest.status === "active" && pullRequest.autoCompleteSetBy != null,
   };
 }
 

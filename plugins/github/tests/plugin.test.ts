@@ -154,6 +154,19 @@ describe("GitHub plugin", () => {
     expect(result.pullRequests[0]).not.toHaveProperty("additions");
   });
 
+  it.each([
+    ["auto-merge is on", { autoMergeRequest: { enabledAt: "2026-10-02T11:00:00Z" }, mergeQueueEntry: null }, true],
+    ["it is in the merge queue", { autoMergeRequest: null, mergeQueueEntry: { id: "MQE_1" } }, true],
+    ["neither", { autoMergeRequest: null, mergeQueueEntry: null }, false],
+  ])("says the pull request is merging on its own when %s", async (_case, fields, merging) => {
+    const { calls } = stubGitHub((call) => call.query.includes("search(") ? searchResult([pullRequest(fields)]) : call.query.includes("organizations") ? { viewer: { organizations: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } : { viewer });
+    const result = await syncPullRequests(connection, { tracked: [] });
+    expect(result.pullRequests[0]?.merging).toBe(merging);
+    const query = calls.find((call) => call.query.includes("search("))?.query;
+    expect(query).toContain("autoMergeRequest { enabledAt }");
+    expect(query).toContain("mergeQueueEntry { id }");
+  });
+
   it.each(["push", "force_push"])("attributes a %s to the pusher and actual push time on a fork branch", async (activity_type) => {
     const pr = pullRequest({ reviews: { nodes: [{ id: "r", state: "CHANGES_REQUESTED", submittedAt: "2026-10-01T13:00:00Z", author: viewer }] } });
     const activities = [

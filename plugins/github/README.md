@@ -86,6 +86,10 @@ its checks:
   below that moved since (les-cabochons/ajour#788). `baseRefOid` is the base
   branch's tip when the pull request last changed, not where the head
   branched off, so that check is best effort on GitHub.
+- `syncPullRequests` says a pull request is merging on its own
+  (`merging`) while auto-merge is on (`autoMergeRequest`) or it waits in
+  the merge queue (`mergeQueueEntry`), so Deck can tell it apart
+  (les-cabochons/ajour#1030).
 
 ### Versions, for Deck
 

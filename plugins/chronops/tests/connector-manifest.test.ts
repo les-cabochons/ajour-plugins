@@ -13,20 +13,24 @@ describe("project source and time sync manifest packaging contract", () => {
     expect(assertProjectSourcePluginManifest(cloneManifest())).toEqual(validManifest);
   });
 
-  it("declares plugin API 4, the projectSource capability and timeSync beside it", () => {
+  it("declares plugin API 4, the projectSource capability and timeSync beside it, which syncs notes", () => {
     expect(validManifest.apiVersion).toBe(4);
-    expect(validManifest.capabilities).toEqual({ projectSource: {}, timeSync: {} });
+    expect(validManifest.capabilities).toEqual({ projectSource: {}, timeSync: { notes: true } });
     expect(validManifest.entrypoint).toBe("src/plugin.ts");
   });
 
-  it("rejects timeSync without projectSource, and an option on timeSync", () => {
+  it("rejects timeSync without projectSource, and an option on timeSync other than notes", () => {
     const alone = cloneManifest();
     delete alone.capabilities.projectSource;
     expect(() => assertProjectSourcePluginManifest(alone)).toThrow(/must declare projectSource/);
 
     const option = cloneManifest();
-    option.capabilities.timeSync = { running: true };
-    expect(() => assertProjectSourcePluginManifest(option)).toThrow(/takes no option/);
+    option.capabilities.timeSync = { notes: true, running: true };
+    expect(() => assertProjectSourcePluginManifest(option)).toThrow(/takes only notes: true/);
+
+    const notesOff = cloneManifest();
+    notesOff.capabilities.timeSync = { notes: false };
+    expect(() => assertProjectSourcePluginManifest(notesOff)).toThrow(/takes only notes: true/);
   });
 
   it("sends the personal token as X-ChronOps-Token and lists the headers the plugin sets", () => {

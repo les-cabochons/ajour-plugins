@@ -27,15 +27,23 @@ export const CHRONOPS_MAX_LISTED_ENTRIES = 2000;
 
 /**
  * A Time Entry as `GET`, `POST` and `PATCH /integration/entries` answer it,
- * with the fields the plugin reads. ChronOps also sends the owner's email,
- * the description and the work item, which the plugin never reads, so they
- * never reach Ajour.
+ * with the fields the plugin reads. Its description reaches Ajour as the
+ * entry's note, which Ajour reads only while the connection's Send notes
+ * switch is on (les-cabochons/ajour#1101). ChronOps also sends the owner's
+ * email and the work item, which the plugin never reads, so they never
+ * reach Ajour.
  */
 export interface ChronopsTimeEntry {
   id: string;
   /** The Workday Project code, the same code the snapshot gives a project. */
   workdayProject: string;
   task: string;
+  /**
+   * What the person wrote about the entry, trimmed, at most 1,000
+   * characters, empty without one, null included. Undefined when ChronOps
+   * left it out of the answer, so the plugin can't tell it.
+   */
+  description: string | undefined;
   /** ISO 8601. */
   startedAt: string;
   /** ISO 8601, null while the entry runs. */
@@ -310,6 +318,7 @@ const readTimeEntry = object(
     id: nonEmpty,
     workdayProject: string,
     task: string,
+    description: (value, path) => (value === undefined ? undefined : value === null ? "" : string(value, path)),
     startedAt: dateTime,
     endedAt: nullable(dateTime),
     minutes: nullable(count),

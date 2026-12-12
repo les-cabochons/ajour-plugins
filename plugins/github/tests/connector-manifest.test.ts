@@ -56,10 +56,16 @@ describe("connector manifest packaging contract", () => {
     },
   );
 
-  it("declares issues as a connector with settle, written descriptions and labels, and pull requests as a code host", () => {
+  it("declares issues as a connector with settle, written descriptions, labels and comments, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
-    expect(flags).toEqual({ settle: true, description: { write: true, maxLength: 65536 }, labels: {} });
+    expect(flags).toEqual({
+      settle: true,
+      description: { write: true, maxLength: 65536 },
+      labels: {},
+      // Issue comments list and post (ajour#1070), up to GitHub's body limit.
+      comments: { maxLength: 65536 },
+    });
     expect(rest).toEqual({ codeHost: {} });
   });
 

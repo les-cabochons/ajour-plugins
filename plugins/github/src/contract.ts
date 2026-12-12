@@ -594,3 +594,66 @@ export interface BacklogWriteDescriptionResult {
   /** The description after the write, or as it is in a conflict. */
   description: ConnectorSyncedDescription;
 }
+
+/** Ajour's own reaction names. GitHub's eight reactions map one to one. */
+export type BacklogReaction =
+  | "like"
+  | "dislike"
+  | "heart"
+  | "hooray"
+  | "laugh"
+  | "confused"
+  | "rocket"
+  | "eyes";
+
+/** A GitHub account. Its id is the login, which comment authors and the viewer share. */
+export interface BacklogPerson {
+  id: string;
+  displayName: string;
+  email?: string;
+}
+
+export interface BacklogComment {
+  id: string;
+  author: BacklogPerson;
+  /** Markdown. */
+  body: string;
+  /** ISO 8601. */
+  createdAt: string;
+  /** ISO 8601, when the comment was edited after it was posted. */
+  updatedAt?: string;
+  reactions?: {
+    reaction: BacklogReaction;
+    count: number;
+    viewerReacted: boolean;
+  }[];
+}
+
+export interface BacklogListItemCommentsRequest {
+  /** The issue's URL. */
+  sourceId: string;
+  /** 1 to 50. */
+  limit: number;
+  /** An `earlierCursor` returned before. */
+  cursor?: string;
+}
+
+export interface BacklogListItemCommentsResult {
+  viewer: BacklogPerson;
+  /** Oldest first, at most 50: the newest `limit` before the cursor. */
+  comments: BacklogComment[];
+  total?: number;
+  /** Set while earlier comments remain. */
+  earlierCursor?: string;
+}
+
+export interface BacklogPostItemCommentRequest {
+  /** The issue's URL. */
+  sourceId: string;
+  /** Markdown. */
+  body: string;
+}
+
+export interface BacklogPostItemCommentResult {
+  comment: BacklogComment;
+}

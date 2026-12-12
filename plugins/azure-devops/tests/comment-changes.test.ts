@@ -105,6 +105,38 @@ describe("changing Azure DevOps comments", () => {
     });
   });
 
+  it("edits a comment as written, keeping the indentation of a code block", async () => {
+    const body = "    const limit = 100;\n";
+    const calls = fakeAzure(() =>
+      json({
+        id: 7,
+        text: body,
+        format: "markdown",
+        createdBy: { id: ME, displayName: "Alex" },
+        createdDate: "2026-10-16T09:00:00Z",
+        modifiedDate: "2026-10-18T09:00:00Z",
+      }),
+    );
+
+    const result = await editAzureItemComment(config(), {
+      sourceId: SOURCE_ID,
+      commentId: "7",
+      body,
+    });
+
+    expect(calls[0]!.body).toEqual({ text: body });
+    expect(result.comment.body).toBe(body);
+  });
+
+  it("refuses an edit with only blanks, sending nothing", async () => {
+    const calls = fakeAzure(() => json({}));
+
+    await expect(
+      editAzureItemComment(config(), { sourceId: SOURCE_ID, commentId: "7", body: " \n " }),
+    ).rejects.toThrow("A comment needs some text.");
+    expect(calls).toHaveLength(0);
+  });
+
   it("deletes a comment that answers with no body", async () => {
     const calls = fakeAzure(() => new Response(null, { status: 204 }));
 

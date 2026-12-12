@@ -253,10 +253,38 @@ The plugin declares `connector.description` with `write` and a `maxLength` of
 - Pull requests are not backlog items: their bodies are never written. Deck's
   review page reads a pull request's description and comments to show them.
 
+### Comments
+
+The plugin declares `connector.comments` with a `maxLength` of 65,536,
+GitHub's limit for a comment body (ajour#1070, Ajour's ADR 0008). Ajour asks
+for comments when an item's page opens and never stores them.
+
+- `listItemComments` reads a page of the issue's comments in one GraphQL
+  query: the newest `limit` before Ajour's cursor (`comments(last, before)`),
+  oldest first, with the issue's comment count, the viewer, and a cursor for
+  the page before while earlier comments remain. A comment is Markdown
+  already, so its body is sent as written, `@login` mentions included. A
+  person's id is their login; a deleted account is `ghost`. Reactions come
+  with their counts and whether you reacted, in Ajour's names; Ajour shows
+  them but can't change them yet. An edited comment carries `updatedAt`.
+- `postItemComment` posts Ajour's Markdown as written, through GraphQL's
+  `addComment`, and returns the comment as GitHub stored it. Ajour calls it
+  at once, for the user's comments and an agent's alike; only a comment sent
+  with a settle or a snooze waits for that action's Undo window (Ajour's ADR
+  0008). REST's issue comment endpoint is the one pull request conversations
+  post to, which **Review pull requests** holds back, so issue comments don't
+  use it: like the other issue writes, they need no access choice. A comment
+  longer than GitHub's limit, counted in characters as GitHub counts them, is
+  refused before anything is sent.
+- An issue that's gone, a pull request's number or a repository the token
+  can't see is refused as "GitHub has no issue owner/repo#n, or the token
+  can't see it."
+- Editing, deleting, reacting and mentioning from Ajour are not declared yet.
+
 Issues need the Issues permission set to Read and write, to close and reopen
-them and to write their descriptions back. Ajour lets the user turn issues
-and pull requests on and off separately. The fields only one capability uses
-declare it, so Ajour hides them while it is off.
+them, write their descriptions back and post comments. Ajour lets the user
+turn issues and pull requests on and off separately. The fields only one
+capability uses declare it, so Ajour hides them while it is off.
 
 ### Process profiles
 

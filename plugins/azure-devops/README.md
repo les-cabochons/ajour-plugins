@@ -224,6 +224,12 @@ such as `ana@contoso.com`. Mentions keep the identity id.
 - Each sync sends a work item's assignee as `assignee`: the `uniqueName`, the
   name and, when the `uniqueName` is one, the email. An unassigned item sends
   none. `assignedTo` still carries the name.
+- A full sync also sends the user as `viewerAssignee`, in the same id space:
+  the token's account from `connectionData`
+  (`authenticatedUser.properties.Account`). Ajour's process profiles tell the
+  user's items from someone else's with it. A changed-since check and a
+  one-item refresh leave it out, and so does a sync whose `connectionData`
+  read fails.
 - `searchAssignees` asks the same sources as `searchItemPeople` (see
   [Comments](#comments)) and returns at most 20 people, skipping anyone
   without a `uniqueName`. An empty query gets the item's and the project's

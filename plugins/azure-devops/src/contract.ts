@@ -225,6 +225,11 @@ export interface ConnectorPluginSyncResult {
   workItemUpdates?: ConnectorSyncWorkItemUpdate[];
   /** The user, in the id space of comment authors. Needed with `commentFacts`. */
   viewer?: BacklogPerson;
+  /**
+   * The user, in the id space of each item's `assignee`, so Ajour's process
+   * profiles can tell the user's items (les-cabochons/ajour#1079).
+   */
+  viewerAssignee?: BacklogPerson;
   /** New comments on the settled items, so someone else's comment returns one. */
   commentFacts?: BacklogItemCommentFacts[];
 }

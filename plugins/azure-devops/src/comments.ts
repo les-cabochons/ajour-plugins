@@ -87,6 +87,8 @@ interface AzureConnectionData {
     id?: string;
     providerDisplayName?: string;
     customDisplayName?: string;
+    /** `Account` is the account's uniqueName, as `System.AssignedTo` has it. */
+    properties?: { Account?: { $value?: unknown } };
   };
 }
 
@@ -209,6 +211,31 @@ export async function fetchViewer(
       ""
     ).trim(),
   };
+}
+
+/**
+ * The token's account as an assignee, by the uniqueName `System.AssignedTo`
+ * takes, for Ajour's process profiles (les-cabochons/ajour#1079). Undefined
+ * when Azure DevOps doesn't name it: a sync goes on without it.
+ */
+export async function fetchViewerAssignee(
+  config: AzureDevOpsConnectionInput,
+  init?: AzureRequestInit,
+): Promise<BacklogPerson | undefined> {
+  try {
+    const data = await requestAzureDevOps<AzureConnectionData>(
+      config,
+      "/_apis/connectionData",
+      init,
+    );
+    const user = data.authenticatedUser;
+    return assigneeOf({
+      uniqueName: user?.properties?.Account?.$value,
+      displayName: user?.customDisplayName || user?.providerDisplayName,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 async function fetchProjectName(

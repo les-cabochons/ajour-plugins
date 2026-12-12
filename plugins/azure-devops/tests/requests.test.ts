@@ -144,8 +144,10 @@ describe("the requests each operation sends", () => {
       `GET /${PROJECT}/_apis/wit/workitemtypes/Task/states`,
       `GET /${PROJECT}/_apis/wit/workitemtypes/User%20Story/states`,
       "PATCH /_apis/wit/workitems/42",
+      // A full sync names the user as an assignee (les-cabochons/ajour#1079).
+      "GET /_apis/connectionData",
     ]);
-    const patch = fake.requests.at(-1)!;
+    const patch = fake.requests.find((request) => request.method === "PATCH")!;
     expect(patch).toMatchObject({
       query: v71,
       headers: { "content-type": "application/json-patch+json" },

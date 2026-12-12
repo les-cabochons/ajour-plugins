@@ -25,6 +25,7 @@ import { writeAzureDescription } from "./description-write.ts";
 import {
   deleteAzureItemComment,
   editAzureItemComment,
+  fetchViewerAssignee,
   findAzureCommentFacts,
   listAzureItemComments,
   postAzureItemComment,
@@ -345,9 +346,16 @@ export const syncConnection: NonNullable<
   const commentItems = options?.changedSince
     ? workItems.filter((workItem) => returned.has(workItem.sourceId))
     : workItems;
+  // A full sync names the user as an assignee; a check and a one-item sync
+  // read no more than they need.
+  const fullSync = !options?.changedSince && !options?.sourceIds?.length;
+  const viewerAssignee = fullSync
+    ? await fetchViewerAssignee(azureConfig)
+    : undefined;
   return {
     ...result,
     ...(await findAzureCommentFacts(azureConfig, commentItems)),
+    ...(viewerAssignee ? { viewerAssignee } : {}),
   };
 };
 

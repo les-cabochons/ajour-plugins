@@ -9,7 +9,6 @@ import type {
 import { parseConnectorFieldValues } from "./contract.ts";
 import { formatTypeOverrides, parseTypeOverrides } from "./type-overrides.ts";
 import {
-  changedWorkItems,
   syncAzureDevOpsConnection,
   type AzureDevOpsConnectionInput,
   validateAzureDevOpsConnection,
@@ -38,8 +37,16 @@ import {
   fetchViewer,
   syncPullRequests as syncAzurePullRequests,
 } from "./pull-requests.ts";
-import { readFileAtCommit, readFilesAtCommits, readPullRequestFiles } from "./pull-request-content.ts";
-import { readChecks, readConversation, readLinkedTickets } from "./pull-request-review.ts";
+import {
+  readFileAtCommit,
+  readFilesAtCommits,
+  readPullRequestFiles,
+} from "./pull-request-content.ts";
+import {
+  readChecks,
+  readConversation,
+  readLinkedTickets,
+} from "./pull-request-review.ts";
 import { readVersions } from "./pull-request-versions.ts";
 import {
   postPullRequestComment,
@@ -330,13 +337,11 @@ export const syncConnection: NonNullable<
     workItems,
     options,
   );
-  // A changed-since sync reads the comments of the changed items only: a
-  // new comment changes its item.
+  // A changed-since sync reads the comments of the open items it returns
+  // only: a new comment changes its item, and a done one is archived.
+  const returned = new Set(result.items.map((item) => item.sourceId));
   const commentItems = options?.changedSince
-    ? changedWorkItems(
-        workItems,
-        new Set(result.items.map((item) => item.sourceId)),
-      )
+    ? workItems.filter((workItem) => returned.has(workItem.sourceId))
     : workItems;
   return {
     ...result,
@@ -425,16 +430,16 @@ export const getPullRequestContent: NonNullable<
   await readPullRequestFiles(buildPullRequestConfig(connection), request);
 
 /** One file's text at a commit, for Deck to build a pull request's diff. */
-export const getFileContent: NonNullable<PluginModule["getFileContent"]> = async (
-  connection,
-  request,
-) => await readFileAtCommit(buildPullRequestConfig(connection), request);
+export const getFileContent: NonNullable<
+  PluginModule["getFileContent"]
+> = async (connection, request) =>
+  await readFileAtCommit(buildPullRequestConfig(connection), request);
 
 /** Up to 50 files' text at their commits, in one run, for Deck to open a pull request at once. */
-export const getFileContents: NonNullable<PluginModule["getFileContents"]> = async (
-  connection,
-  request,
-) => await readFilesAtCommits(buildPullRequestConfig(connection), request);
+export const getFileContents: NonNullable<
+  PluginModule["getFileContents"]
+> = async (connection, request) =>
+  await readFilesAtCommits(buildPullRequestConfig(connection), request);
 
 /** The description, timeline and code threads, for Deck's review page. */
 export const getPullRequestConversation: NonNullable<
@@ -449,17 +454,16 @@ export const getChecks: NonNullable<PluginModule["getChecks"]> = async (
 ) => await readChecks(buildPullRequestConfig(connection), request);
 
 /** The work items the pull request is linked to, for the summary Deck shows above its guide. */
-export const getLinkedTickets: NonNullable<PluginModule["getLinkedTickets"]> = async (
-  connection,
-  request,
-) => await readLinkedTickets(buildPullRequestConfig(connection), request);
+export const getLinkedTickets: NonNullable<
+  PluginModule["getLinkedTickets"]
+> = async (connection, request) =>
+  await readLinkedTickets(buildPullRequestConfig(connection), request);
 
 /** A review from Deck's Finish review: its threads, then the vote. */
 export const submitReview: NonNullable<PluginModule["submitReview"]> = async (
   connection,
   request,
-) =>
-  await submitPullRequestReview(buildPullRequestConfig(connection), request);
+) => await submitPullRequestReview(buildPullRequestConfig(connection), request);
 
 /** One comment from Deck's Comment now, as a thread of its own. */
 export const postComment: NonNullable<PluginModule["postComment"]> = async (
@@ -492,7 +496,10 @@ export const replyToThread: NonNullable<PluginModule["replyToThread"]> = async (
 export const setThreadResolved: NonNullable<
   PluginModule["setThreadResolved"]
 > = async (connection, request) =>
-  await setPullRequestThreadResolved(buildPullRequestConfig(connection), request);
+  await setPullRequestThreadResolved(
+    buildPullRequestConfig(connection),
+    request,
+  );
 
 /** The pull request's iterations with their commits, for Deck's versions bar. */
 export const getPullRequestVersions: NonNullable<

@@ -355,7 +355,7 @@ function buildBaseWiqlQuery(
   const assignedClause =
     queryScope === "assigned_to_me" ? "\n  AND [System.AssignedTo] = @Me" : "";
   const changedClause = changedSince
-    ? `\n  AND [System.ChangedDate] >= '${changedSince}'`
+    ? `\n  AND [System.ChangedDate] >= '${wiqlTime(changedSince)}'`
     : "";
 
   return `SELECT [System.Id]
@@ -482,16 +482,21 @@ export const SERVER_TOO_OLD = `This Azure DevOps Server is older than Ajour supp
  * asked for. The plugin's preview versions are all 7.1 ones, which 2022.1
  * has too, so the same answer to one still means an older server.
  */
-function isVersionOutOfRange(payload: { typeKey?: unknown; message?: unknown } | null) {
+function isVersionOutOfRange(
+  payload: { typeKey?: unknown; message?: unknown } | null,
+) {
   return (
     payload?.typeKey === "VssVersionOutOfRangeException" ||
-    (typeof payload?.message === "string" && /REST API version .* is out of range/i.test(payload.message))
+    (typeof payload?.message === "string" &&
+      /REST API version .* is out of range/i.test(payload.message))
   );
 }
 
 /** Azure DevOps's message in a failed answer, or a plain one. */
 export function errorMessageOf(payload: { message?: unknown } | null) {
-  return typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : "Request failed";
+  return typeof payload?.message === "string" && payload.message.trim()
+    ? payload.message.trim()
+    : "Request failed";
 }
 
 /**
@@ -500,9 +505,14 @@ export function errorMessageOf(payload: { message?: unknown } | null) {
  * that isn't JSON has no message.
  */
 export async function failureOf(response: AzureResponse, detail?: string) {
-  const payload = (await response.json().catch(() => null)) as { message?: unknown; typeKey?: unknown } | null;
+  const payload = (await response.json().catch(() => null)) as {
+    message?: unknown;
+    typeKey?: unknown;
+  } | null;
   if (isVersionOutOfRange(payload)) return new Error(SERVER_TOO_OLD);
-  return new Error(`Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`);
+  return new Error(
+    `Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`,
+  );
 }
 
 export async function requestAzureDevOps<T>(
@@ -603,7 +613,9 @@ export type AzureFieldList = () => Promise<AzureFieldDefinition[]>;
  * Reads the organization's field list at most once, however many fields are
  * resolved against it. The list can be large, so a sync reads it once.
  */
-export function azureFieldList(config: AzureDevOpsConnectionInput): AzureFieldList {
+export function azureFieldList(
+  config: AzureDevOpsConnectionInput,
+): AzureFieldList {
   let fields: Promise<AzureFieldDefinition[]> | undefined;
   return () =>
     (fields ??= requestAzureDevOps<AzureFieldListResponse>(
@@ -1166,13 +1178,11 @@ async function fetchAzureDevOpsSyncContext(
           );
         return id;
       })
-    : changedSince
-      ? await executeWiqlQuery(
-          config,
-          buildBaseWiqlQuery(config.queryScope, wiqlTime(changedSince)),
-          true,
-        )
-      : await executeWiqlQuery(config, buildBaseWiqlQuery(config.queryScope));
+    : await executeWiqlQuery(
+        config,
+        buildBaseWiqlQuery(config.queryScope, changedSince),
+        changedSince !== undefined,
+      );
   if (baseIds.length === 0) {
     return {
       items: [],
@@ -1676,14 +1686,6 @@ async function findDoneWorkItems(
     });
   }
   return doneItems;
-}
-
-/** Ajour's items among the sync's answer, by source id. */
-export function changedWorkItems(
-  workItems: ConnectorSyncWorkItem[],
-  changed: ReadonlySet<string>,
-) {
-  return workItems.filter((workItem) => changed.has(workItem.sourceId));
 }
 
 /**

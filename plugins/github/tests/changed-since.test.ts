@@ -1,35 +1,72 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { forgetChangedIssues, syncIssues } from "../src/issues.ts";
-import { json, pluginConnection, stubGitHub, type SeenRequest } from "./support/github-ajour.ts";
+import { json, pluginConnection, stubGitHub, type GraphQLCall, type SeenRequest } from "./support/github-ajour.ts";
 
 /*
- * Changed since (les-cabochons/ajour#1073): the issues assigned to the viewer
- * that changed after a time, from REST `GET /issues?since=`, with the first
- * page's ETag so an unchanged answer is a 304 that costs no rate limit.
+ * Changed since (les-cabochons/ajour#1073): REST `GET /issues?since=` lists
+ * the issues assigned to the viewer that changed after a time, with the first
+ * page's ETag so an unchanged answer is a 304 that costs no rate limit. The
+ * changed issues are then read with the full sync's fields, parents and types
+ * included.
  */
 
 const config = buildGitHubConfig(pluginConnection({ exclude: "acme/legacy" }));
 const connection = { id: "connection-1", label: "Work", tenantLabel: "Acme" };
 const SINCE = "2026-12-12T09:55:00.000Z";
 
-/** An issue as GitHub's REST API answers it, trimmed to what the plugin reads. */
+/** An issue as GitHub's REST list answers it, trimmed to what a check reads. */
 function restIssue(number: number, overrides: Record<string, unknown> = {}) {
   return {
-    node_id: `I_${number}`,
     number,
     html_url: `https://github.com/acme/api/issues/${number}`,
-    title: `Issue ${number}`,
-    body: "Steps",
-    state: "open",
-    state_reason: null,
-    repository: { full_name: "acme/api" },
-    assignees: [{ login: "octocat" }],
-    labels: [{ name: "ready-for-agent", color: "0E8A16" }],
+    repository: { full_name: "acme/api", archived: false },
     updated_at: "2026-12-12T10:01:00Z",
     ...overrides,
   };
 }
+
+/** An issue as the GraphQL sync fields read it. */
+function issue(number: number, overrides: Record<string, unknown> = {}) {
+  return {
+    id: `I_${number}`,
+    number,
+    url: `https://github.com/acme/api/issues/${number}`,
+    title: `Issue ${number}`,
+    body: "Steps",
+    state: "OPEN",
+    stateReason: null,
+    repository: { nameWithOwner: "acme/api" },
+    assignees: { nodes: [{ login: "octocat" }] },
+    labels: { nodes: [{ name: "ready-for-agent", color: "0E8A16" }] },
+    issueType: null,
+    parent: null,
+    subIssuesSummary: { total: 0 },
+    ...overrides,
+  };
+}
+
+/** Answers the batched issue reads from `issues` by number, and sub-issue reads with none. */
+function graphqlIssues(issues: Record<number, unknown>) {
+  return (call: GraphQLCall) => {
+    if (call.query.includes("subIssues(first")) return { nodes: [] };
+    return Object.fromEntries(
+      Object.entries(call.variables)
+        .filter(([key]) => key.startsWith("n"))
+        .map(([key, number]) => [`i${key.slice(1)}`, { issue: issues[number as number] ?? null }]),
+    );
+  };
+}
+
+/** The issue numbers each batched read asked for. */
+const numbersRead = (calls: GraphQLCall[]) =>
+  calls
+    .filter((call) => call.query.includes("issue(number:"))
+    .map((call) =>
+      Object.entries(call.variables)
+        .filter(([key]) => key.startsWith("n"))
+        .map(([, number]) => number),
+    );
 
 afterEach(() => {
   forgetChangedIssues();
@@ -37,29 +74,37 @@ afterEach(() => {
 });
 
 describe("a changed-since sync", () => {
-  it("lists the viewer's issues changed since the time, closed ones included, and nothing else", async () => {
+  it("reads the viewer's issues changed since the time with the full sync's fields, closed ones included, and nothing else", async () => {
     const rest: SeenRequest[] = [];
     const { calls } = stubGitHub(
-      () => {
-        throw new Error("A check runs no GraphQL query.");
-      },
+      graphqlIssues({
+        1: issue(1, {
+          issueType: { name: "Bug" },
+          parent: {
+            number: 7,
+            url: "https://github.com/acme/api/issues/7",
+            title: "Spec",
+            state: "OPEN",
+            stateReason: null,
+            repository: { nameWithOwner: "acme/api" },
+            assignees: { nodes: [] },
+            parent: null,
+          },
+        }),
+        2: issue(2, { state: "CLOSED", stateReason: "NOT_PLANNED" }),
+      }),
       (request) => {
         rest.push(request);
         return {
           ...json([
             restIssue(1),
-            restIssue(2, { state: "closed", state_reason: "not_planned" }),
+            restIssue(2),
             // A pull request the same list returns.
             restIssue(3, { pull_request: { url: "https://api.github.com/repos/acme/api/pulls/3" } }),
-            restIssue(4, {
-              repository: { full_name: "acme/legacy" },
-              html_url: "https://github.com/acme/legacy/issues/4",
-            }),
+            // A repository the connection leaves out.
+            restIssue(4, { repository: { full_name: "acme/legacy" } }),
             // An archived repository, which the full sync's search leaves out.
-            restIssue(5, {
-              repository: { full_name: "acme/old", archived: true },
-              html_url: "https://github.com/acme/old/issues/5",
-            }),
+            restIssue(5, { repository: { full_name: "acme/old", archived: true } }),
           ]),
           headers: { etag: 'W/"first"' },
         };
@@ -73,7 +118,6 @@ describe("a changed-since sync", () => {
       { changedSince: SINCE },
     );
 
-    expect(calls).toEqual([]);
     expect(rest).toEqual([
       expect.objectContaining({
         host: "rest",
@@ -91,11 +135,16 @@ describe("a changed-since sync", () => {
       }),
     ]);
     expect(rest[0]!.headers["if-none-match"]).toBeUndefined();
+    // No search, and no read of the tracked issue that didn't change.
+    expect(calls.some((call) => call.query.includes("search("))).toBe(false);
+    expect(numbersRead(calls)).toEqual([[1, 2]]);
     expect(result.workItemUpdates).toEqual([]);
     expect(result.items).toEqual([
       expect.objectContaining({
         sourceId: "https://github.com/acme/api/issues/1",
         externalId: "acme/api#1",
+        workItemType: "Bug",
+        parentSourceId: "https://github.com/acme/api/issues/7",
         state: "Open",
         stateDone: false,
         assignedTo: "octocat",
@@ -110,35 +159,30 @@ describe("a changed-since sync", () => {
     ]);
   });
 
-  it("asks again with the ETag, and answers the same items when GitHub says nothing changed", async () => {
+  it("asks again with the ETag, and reads the same issues when GitHub says nothing changed", async () => {
     const rest: SeenRequest[] = [];
-    stubGitHub(
-      () => ({}),
-      (request) => {
-        rest.push(request);
-        return request.headers["if-none-match"] === 'W/"first"'
-          ? { status: 304 }
-          : { ...json([restIssue(1)]), headers: { etag: 'W/"first"' } };
-      },
-    );
+    const { calls } = stubGitHub(graphqlIssues({ 1: issue(1) }), (request) => {
+      rest.push(request);
+      return request.headers["if-none-match"] === 'W/"first"'
+        ? { status: 304 }
+        : { ...json([restIssue(1)]), headers: { etag: 'W/"first"' } };
+    });
 
     const first = await syncIssues(config, connection, [], { changedSince: SINCE });
     const second = await syncIssues(config, connection, [], { changedSince: SINCE });
 
     expect(rest.map((request) => request.headers["if-none-match"])).toEqual([undefined, 'W/"first"']);
+    expect(numbersRead(calls)).toEqual([[1], [1]]);
     expect(second.items).toEqual(first.items);
     expect(second.items.map((item) => item.sourceId)).toEqual(["https://github.com/acme/api/issues/1"]);
   });
 
   it("sends no ETag for another time, as after a new full sync", async () => {
     const rest: SeenRequest[] = [];
-    stubGitHub(
-      () => ({}),
-      (request) => {
-        rest.push(request);
-        return { ...json([]), headers: { etag: 'W/"first"' } };
-      },
-    );
+    stubGitHub(graphqlIssues({}), (request) => {
+      rest.push(request);
+      return { ...json([]), headers: { etag: 'W/"first"' } };
+    });
 
     await syncIssues(config, connection, [], { changedSince: SINCE });
     await syncIssues(config, connection, [], { changedSince: "2026-12-12T10:10:00.000Z" });
@@ -146,32 +190,24 @@ describe("a changed-since sync", () => {
     expect(rest.map((request) => request.headers["if-none-match"])).toEqual([undefined, undefined]);
   });
 
-  it("reads every page while a page is full", async () => {
+  it("lists every page while a page is full", async () => {
     const pages: number[] = [];
-    stubGitHub(
-      () => ({}),
-      (request) => {
-        const page = Number(request.query?.page);
-        pages.push(page);
-        return json(
-          page === 1
-            ? Array.from({ length: 100 }, (_, index) => restIssue(index + 1))
-            : [restIssue(101)],
-        );
-      },
-    );
+    const issues = Object.fromEntries(Array.from({ length: 101 }, (_, index) => [index + 1, issue(index + 1)]));
+    const { calls } = stubGitHub(graphqlIssues(issues), (request) => {
+      const page = Number(request.query?.page);
+      pages.push(page);
+      return json(page === 1 ? Array.from({ length: 100 }, (_, index) => restIssue(index + 1)) : [restIssue(101)]);
+    });
 
     const result = await syncIssues(config, connection, [], { changedSince: SINCE });
 
     expect(pages).toEqual([1, 2]);
+    expect(numbersRead(calls).flat()).toHaveLength(101);
     expect(result.items).toHaveLength(101);
   });
 
   it("fails with GitHub's status when it refuses the list", async () => {
-    stubGitHub(
-      () => ({}),
-      () => json({ message: "API rate limit exceeded" }, 403),
-    );
+    stubGitHub(graphqlIssues({}), () => json({ message: "API rate limit exceeded" }, 403));
 
     await expect(syncIssues(config, connection, [], { changedSince: SINCE })).rejects.toThrow(
       "GitHub request failed (403): API rate limit exceeded.",

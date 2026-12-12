@@ -217,6 +217,38 @@ The plugin also declares Ajour's connector capability, with settle:
   `writeSettle` closes or reopens the issue. A priority alone writes nothing:
   GitHub issues have no priority.
 
+### Types, parents and sub-issues
+
+Each synced issue comes with its issue type, or "Issue" when its repository
+has none, and a link to its parent issue (les-cabochons/ajour#366). Its
+parent and all its sub-issues, closed ones included, come as `contextItems`
+when they aren't synced issues themselves, so Ajour shows them as items that
+open on GitHub. GitHub allows 100 sub-issues per issue, so one page holds
+them all. A second query reads them, only for the issues that have some.
+
+Context items never make a sync fail. Ajour refuses a sync result over
+8 MiB, so context items fill at most 2 MiB, and never take the result past
+6 MiB: the synced issues' parents first, then as many sub-issues as fit. A
+sub-issue left out still opens from its parent on GitHub, and the plugin's
+log says how many were left out. In a test with 300 synced issues of 100
+sub-issues each, a context item takes about 670 bytes, so about 3,000 fit.
+
+The owner, `assignedTo`, is the first assignee's display name, or their login
+when they have no name.
+
+Issues stay flat for an Ajour that reads the older fields: `depth` 0,
+`selectable` true, closed issues included, and `childCount` 0. An Ajour
+without source items ignores `contextItems`.
+
+On a GitHub Enterprise Server without issue types or sub-issues, GraphQL
+refuses the fields on the first sync after the plugin starts. The plugin
+then stops asking for the missing ones and remembers it for the connection
+until it restarts. Each feature the server has stays on: without issue
+types, issues are typed "Issue"; without sub-issues, they sync flat, with no
+parents or `contextItems`. A server with issue types but no sub-issues keeps
+"Task" or "Bug". It reads GraphQL's validation message, "Field 'issueType'
+doesn't exist on type 'Issue'".
+
 ### Labels
 
 The manifest declares `labels`, so each issue comes with its labels, the
@@ -229,10 +261,12 @@ or permission is needed.
 The manifest declares `changedSince`, so between full syncs Ajour can ask for
 only the issues that changed (les-cabochons/ajour#1073): about every minute
 while you watch the backlog, every 5 minutes while an agent works. The plugin
-reads `GET /issues?filter=assigned&state=all&since=…`, closed issues included,
-pull requests left out, and keeps the first page's ETag. The next check from
-the same time sends it as `If-None-Match`, and GitHub's 304, which costs no
-rate limit, answers the issues it read before. Full syncs still run at the
+lists `GET /issues?filter=assigned&state=all&since=…&sort=updated`, closed
+issues included, pull requests and archived repositories left out, then reads
+those issues with the full sync's GraphQL fields, so types and parents stay.
+It keeps the first page's ETag: the next check from the same time sends it as
+`If-None-Match`, and GitHub's 304, which costs no rate limit, stands for the
+same list. Full syncs still run at the
 connection's interval: only they see issues you were unassigned from.
 
 ### Descriptions
@@ -264,10 +298,38 @@ The plugin declares `connector.description` with `write` and a `maxLength` of
 - Pull requests are not backlog items: their bodies are never written. Deck's
   review page reads a pull request's description and comments to show them.
 
+### Comments
+
+The plugin declares `connector.comments` with a `maxLength` of 65,536,
+GitHub's limit for a comment body (ajour#1070, Ajour's ADR 0008). Ajour asks
+for comments when an item's page opens and never stores them.
+
+- `listItemComments` reads a page of the issue's comments in one GraphQL
+  query: the newest `limit` before Ajour's cursor (`comments(last, before)`),
+  oldest first, with the issue's comment count, the viewer, and a cursor for
+  the page before while earlier comments remain. A comment is Markdown
+  already, so its body is sent as written, `@login` mentions included. A
+  person's id is their login; a deleted account is `ghost`. Reactions come
+  with their counts and whether you reacted, in Ajour's names; Ajour shows
+  them but can't change them yet. An edited comment carries `updatedAt`.
+- `postItemComment` posts Ajour's Markdown as written, through GraphQL's
+  `addComment`, and returns the comment as GitHub stored it. Ajour calls it
+  at once, for the user's comments and an agent's alike; only a comment sent
+  with a settle or a snooze waits for that action's Undo window (Ajour's ADR
+  0008). REST's issue comment endpoint is the one pull request conversations
+  post to, which **Review pull requests** holds back, so issue comments don't
+  use it: like the other issue writes, they need no access choice. A comment
+  longer than GitHub's limit, counted in characters as GitHub counts them, is
+  refused before anything is sent.
+- An issue that's gone, a pull request's number or a repository the token
+  can't see is refused as "GitHub has no issue owner/repo#n, or the token
+  can't see it."
+- Editing, deleting, reacting and mentioning from Ajour are not declared yet.
+
 Issues need the Issues permission set to Read and write, to close and reopen
-them and to write their descriptions back. Ajour lets the user turn issues
-and pull requests on and off separately. The fields only one capability uses
-declare it, so Ajour hides them while it is off.
+them, write their descriptions back and post comments. Ajour lets the user
+turn issues and pull requests on and off separately. The fields only one
+capability uses declare it, so Ajour hides them while it is off.
 
 ### Process profiles
 

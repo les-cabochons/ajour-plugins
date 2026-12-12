@@ -1,5 +1,6 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type {
+  ConnectorContextItem,
   ConnectorImportCandidateInput,
   ConnectorPluginConnection,
   ConnectorPluginSyncResult,
@@ -18,6 +19,16 @@ const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
 const MAX_NOTE_LENGTH = 4000;
+
+/**
+ * Ajour measures a sync result with v8's serializer and refuses one over
+ * 8 MiB (`MAX_PLUGIN_RESULT_BYTES`), failing the whole sync. Context items
+ * fill at most a quarter of that, and never take the result past three
+ * quarters, so a sync never fails because of them.
+ */
+const RESULT_LIMIT_BYTES = 8 * 1024 * 1024;
+const CONTEXT_BUDGET_BYTES = RESULT_LIMIT_BYTES / 4;
+const RESULT_BUDGET_BYTES = (RESULT_LIMIT_BYTES * 3) / 4;
 
 const OPEN = "Open";
 const CLOSED = "Closed";
@@ -39,24 +50,116 @@ interface GitHubIssue {
   state: "OPEN" | "CLOSED";
   stateReason: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | "DUPLICATE" | null;
   repository: { nameWithOwner: string };
-  assignees: { nodes: { login: string }[] };
+  assignees: { nodes: { login: string; name?: string | null }[] };
   labels?: { nodes: { name: string; color: string }[] };
+  /** Null when the repository has no issue types. */
+  issueType?: { name: string } | null;
+  parent?: RelatedIssue | null;
+  /** How many sub-issues it has, closed ones included. */
+  subIssuesSummary?: { total: number } | null;
+}
+
+/** A parent or sub-issue of a synced issue: what a context item needs. */
+interface RelatedIssue
+  extends Pick<
+    GitHubIssue,
+    "number" | "url" | "title" | "state" | "stateReason" | "repository" | "assignees" | "issueType"
+  > {
+  /** Only read on a parent. */
+  parent?: { url: string } | null;
 }
 
 const ISSUE_FIELDS = `
   id number url title body state stateReason
   repository { nameWithOwner }
-  assignees(first: 10) { nodes { login } }
+  assignees(first: 1) { nodes { login name } }
   labels(first: 100) { nodes { name color } }
 `;
 
-const SEARCH_QUERY = `query($q: String!, $after: String) {
+const RELATED_FIELDS = `
+  number url title state stateReason
+  repository { nameWithOwner }
+  assignees(first: 1) { nodes { login name } }
+`;
+
+/**
+ * What the connection's GitHub knows of issues. GitHub Enterprise Server
+ * gained issue types and sub-issues in later versions, each on its own: a
+ * server without types types every issue "Issue", and one without
+ * sub-issues syncs flat.
+ */
+interface IssueFeatures {
+  types: boolean;
+  subIssues: boolean;
+}
+
+/**
+ * What each connection's server turned out to lack, found out on its first
+ * sync after the plugin starts.
+ */
+const featuresByConnection = new Map<string, IssueFeatures>();
+
+const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true };
+
+function typeField(features: IssueFeatures) {
+  return features.types ? "issueType { name }" : "";
+}
+
+/**
+ * An issue as a sync reads it: with its type, its parent and how many
+ * sub-issues it has, where the server has them.
+ */
+function syncFields(features: IssueFeatures) {
+  return `${ISSUE_FIELDS}
+  ${typeField(features)}
+  ${features.subIssues ? `parent { ${relatedFields(features)} parent { url } } subIssuesSummary { total }` : ""}
+`;
+}
+
+function relatedFields(features: IssueFeatures) {
+  return `${RELATED_FIELDS} ${typeField(features)}`;
+}
+
+function searchQuery(features: IssueFeatures) {
+  return `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on Issue { ${ISSUE_FIELDS} } }
+    nodes { ... on Issue { ${syncFields(features)} } }
   }
 }`;
+}
+
+/**
+ * The features a GraphQL error says the server lacks, or null when the
+ * error is about something else. It reads GitHub's validation message,
+ * "Field 'issueType' doesn't exist on type 'Issue'", the same on GitHub.com
+ * and Enterprise Server: a server that words it otherwise fails the sync
+ * with its message rather than syncing flat.
+ */
+function featuresWithout(features: IssueFeatures, error: unknown): IssueFeatures | null {
+  const message = error instanceof Error ? error.message : "";
+  const missing = new Set(
+    [...message.matchAll(/Field '(\w+)' doesn't exist on type 'Issue'/g)].map((match) => match[1]),
+  );
+  const next = {
+    types: features.types && !missing.has("issueType"),
+    subIssues:
+      features.subIssues && !["parent", "subIssues", "subIssuesSummary"].some((field) => missing.has(field)),
+  };
+  return next.types === features.types && next.subIssues === features.subIssues ? null : next;
+}
+
+/**
+ * The sub-issues of the issues that have some, read apart so a sync without
+ * them pays nothing. GitHub allows 100 sub-issues per issue, so one page
+ * holds them all.
+ */
+function subIssuesQuery(features: IssueFeatures) {
+  return `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Issue { id subIssues(first: 100) { nodes { ${relatedFields(features)} } } } }
+}`;
+}
 
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { ${ISSUE_FIELDS} } }
@@ -89,13 +192,25 @@ export function parseIssueUrl(config: GitHubConfig, sourceId: string): IssueRef 
   return { repository: `${match[1]}/${match[2]}`, number: Number(match[3]) };
 }
 
-function stateOf(issue: GitHubIssue) {
+function stateOf(issue: Pick<GitHubIssue, "state" | "stateReason">) {
   if (issue.state === "OPEN") return { state: OPEN, stateCategory: "Open", stateDone: false };
   return {
     state: issue.stateReason === "NOT_PLANNED" ? CLOSED_NOT_PLANNED : CLOSED,
     stateCategory: "Closed",
     stateDone: true,
   };
+}
+
+/** The issue's type, or "Issue" when its repository has none. */
+function typeOf(issue: Pick<GitHubIssue, "issueType">) {
+  return clamp(issue.issueType?.name ?? "", 120) || "Issue";
+}
+
+/** The first assignee's display name, or their login when they have none. */
+function ownerOf(issue: Pick<GitHubIssue, "assignees">) {
+  const first = issue.assignees.nodes[0];
+  if (!first) return undefined;
+  return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
 
 function clamp(value: string, max: number) {
@@ -109,7 +224,7 @@ export function toCandidate(
 ): ConnectorImportCandidateInput {
   const repository = issue.repository.nameWithOwner;
   const note = clamp(issue.body ?? "", MAX_NOTE_LENGTH);
-  const assignees = issue.assignees.nodes.map((assignee) => assignee.login).join(", ");
+  const owner = ownerOf(issue);
   const { state, stateCategory, stateDone } = stateOf(issue);
   return {
     source: "github",
@@ -123,30 +238,150 @@ export function toCandidate(
     ...(note ? { note } : {}),
     description: describeIssueBody(issue.body),
     projectName: clamp(repository, 120),
-    workItemType: "Issue",
+    workItemType: typeOf(issue),
     state,
     stateCategory,
     stateDone,
-    ...(assignees ? { assignedTo: clamp(assignees, 240) } : {}),
+    ...(owner ? { assignedTo: owner } : {}),
+    ...(issue.parent ? { parentSourceId: issue.parent.url } : {}),
     labels: toLabels(issue.labels?.nodes ?? []),
+    // Flat values for an Ajour that still reads them. A closed issue stays
+    // selectable: Ajour archives done items and never stages them, and one
+    // with source items reads a not-selectable candidate as a context item.
     depth: 0,
-    selectable: !stateDone,
+    selectable: true,
     selected: !stateDone,
     childCount: 0,
   };
 }
 
-async function searchAssignedIssues(client: GitHubClient) {
+function toContextItem(issue: RelatedIssue, parentSourceId?: string): ConnectorContextItem {
+  const { state, stateDone } = stateOf(issue);
+  const owner = ownerOf(issue);
+  const parent = parentSourceId ?? issue.parent?.url;
+  return {
+    sourceId: issue.url,
+    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, 120),
+    sourceUrl: issue.url,
+    title: clamp(issue.title, 240) || `#${issue.number}`,
+    workItemType: typeOf(issue),
+    state,
+    stateDone,
+    ...(owner ? { assignedTo: owner } : {}),
+    ...(parent ? { parentSourceId: parent } : {}),
+  };
+}
+
+/**
+ * The sub-issues of each issue that has some, by issue id. Only a server
+ * that answered `subIssuesSummary` gets here, and GitHub added it with
+ * `subIssues`, so this query needs no fallback of its own.
+ */
+async function fetchSubIssues(client: GitHubClient, issues: GitHubIssue[], features: IssueFeatures) {
+  const ids = issues.filter((issue) => (issue.subIssuesSummary?.total ?? 0) > 0).map((issue) => issue.id);
+  const subIssues = new Map<string, RelatedIssue[]>();
+  for (let start = 0; start < ids.length; start += TRACKED_BATCH_SIZE) {
+    const data = await client.query<{
+      nodes: ({ id: string; subIssues: { nodes: (RelatedIssue | null)[] } } | null)[];
+    }>(subIssuesQuery(features), { ids: ids.slice(start, start + TRACKED_BATCH_SIZE) });
+    for (const node of data.nodes) {
+      // A sub-issue the token cannot see comes back as null.
+      if (node?.subIssues) subIssues.set(node.id, node.subIssues.nodes.filter((child) => child !== null));
+    }
+  }
+  return subIssues;
+}
+
+/**
+ * About what v8's serializer writes for a plain value: its JSON, plus a byte
+ * per character of each string with a character past Latin-1, which v8
+ * writes at two bytes per character.
+ */
+function serializedBytes(value: unknown) {
+  let wide = 0;
+  const json = JSON.stringify(value, (_key, field: unknown) => {
+    if (typeof field === "string" && /[^\u0000-\u00ff]/.test(field)) wide += field.length;
+    return field;
+  });
+  return (json?.length ?? 0) + wide;
+}
+
+/**
+ * Each candidate's parent and sub-issues that are not candidates themselves,
+ * once each, up to `budget` bytes: the parents first, then the sub-issues.
+ * A sub-issue left out still opens from its parent in GitHub.
+ */
+function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIssue[]>, budget: number) {
+  const seen = new Set(issues.map((issue) => issue.url));
+  const items: ConnectorContextItem[] = [];
+  const left = { parents: 0, subIssues: 0 };
+  let bytes = 0;
+  const add = (item: ConnectorContextItem, kind: keyof typeof left) => {
+    if (seen.has(item.sourceId)) return;
+    seen.add(item.sourceId);
+    const size = serializedBytes(item);
+    if (bytes + size > budget) {
+      left[kind] += 1;
+      return;
+    }
+    bytes += size;
+    items.push(item);
+  };
+  for (const issue of issues) {
+    if (issue.parent) add(toContextItem(issue.parent), "parents");
+  }
+  for (const issue of issues) {
+    for (const child of subIssues.get(issue.id) ?? []) add(toContextItem(child, issue.url), "subIssues");
+  }
+  const leftOut = [
+    left.subIssues ? `${left.subIssues} sub-issues` : "",
+    left.parents ? `${left.parents} parent issues` : "",
+  ].filter(Boolean);
+  if (leftOut.length) {
+    // A sync result has no place for a notice, so the plugin's log says it.
+    console.warn(
+      `The GitHub sync left out ${leftOut.join(" and ")} to stay within Ajour's result limit. ` +
+        "They still open from their issues in GitHub.",
+    );
+  }
+  return items;
+}
+
+interface SearchPage {
+  search: {
+    issueCount: number;
+    pageInfo: PageInfo;
+    nodes: (GitHubIssue | Record<string, never>)[];
+  };
+}
+
+/**
+ * A search page, asking for the fields the connection's server has. The
+ * first sync finds out which ones it lacks from GraphQL's refusal, and
+ * remembers it for the connection.
+ */
+async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
+  for (;;) {
+    const features = featuresOf(connectionId);
+    try {
+      const page = await client.query<SearchPage>(searchQuery(features), {
+        q: "is:issue is:open assignee:@me archived:false",
+        after,
+      });
+      return { page, features };
+    } catch (error) {
+      const fewer = featuresWithout(features, error);
+      if (!fewer) throw error;
+      featuresByConnection.set(connectionId, fewer);
+    }
+  }
+}
+
+async function searchAssignedIssues(client: GitHubClient, connectionId: string) {
   const issues: GitHubIssue[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
-    const data: {
-      search: {
-        issueCount: number;
-        pageInfo: PageInfo;
-        nodes: (GitHubIssue | Record<string, never>)[];
-      };
-    } = await client.query(SEARCH_QUERY, { q: "is:issue is:open assignee:@me archived:false", after });
+    const { page: data, features } = await searchPage(client, connectionId, after);
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
@@ -154,12 +389,12 @@ async function searchAssignedIssues(client: GitHubClient) {
     }
     issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
-    if (!after) return issues;
+    if (!after) return { issues, features };
   }
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
 
-async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
+async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: IssueFeatures) {
   const issues: GitHubIssue[] = [];
   for (let start = 0; start < refs.length; start += TRACKED_BATCH_SIZE) {
     const batch = refs.slice(start, start + TRACKED_BATCH_SIZE);
@@ -171,7 +406,7 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
       variables[`r${index}`] = name;
       variables[`n${index}`] = ref.number;
       declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
-      return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${ISSUE_FIELDS} } }`;
+      return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${syncFields(features)} } }`;
     });
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
@@ -180,7 +415,7 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
       // A repository the token can no longer see fails the whole batch.
       // Retry one at a time so the others still report.
       if (batch.length > 1) {
-        for (const ref of batch) issues.push(...(await fetchIssues(client, [ref])));
+        for (const ref of batch) issues.push(...(await fetchIssues(client, [ref], features)));
       }
       continue;
     }
@@ -193,8 +428,9 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
 
 /**
  * Open issues assigned to the viewer that pass the connection's filters, plus
- * every issue Ajour tracks that closed, so Ajour archives it. GitHub issues
- * have no estimates, so there are no work item updates.
+ * every issue Ajour tracks that closed, so Ajour archives it; or, with
+ * `changedSince`, only those that changed. GitHub issues have no estimates,
+ * so there are no work item updates.
  */
 export async function syncIssues(
   config: GitHubConfig,
@@ -203,62 +439,56 @@ export async function syncIssues(
   options: { changedSince?: string } = {},
 ): Promise<ConnectorPluginSyncResult> {
   const client = new GitHubClient(config.connectionId);
-  if (options.changedSince) {
-    // A check: only what changed, closed issues included, so Ajour archives
-    // them. Issues that left the list wait for the next full sync.
-    const changed = (await listChangedIssues(client, config.connectionId, options.changedSince)).filter((issue) =>
-      repositoryInScope(config, issue.repository.nameWithOwner),
-    );
-    return { items: changed.map((issue) => toCandidate(connection, issue)), workItemUpdates: [] };
-  }
-  const assigned = (await searchAssignedIssues(client)).filter((issue) =>
-    repositoryInScope(config, issue.repository.nameWithOwner),
-  );
+  const candidates = options.changedSince
+    ? await fetchChangedIssues(client, config, options.changedSince)
+    : await fetchAssignedAndClosed(client, config, workItems);
+  const features = featuresOf(config.connectionId);
+  const items = candidates.map((issue) => toCandidate(connection, issue));
+  const budget = Math.max(0, Math.min(CONTEXT_BUDGET_BYTES, RESULT_BUDGET_BYTES - serializedBytes(items)));
+  return {
+    items,
+    contextItems: contextItemsOf(candidates, await fetchSubIssues(client, candidates, features), budget),
+    workItemUpdates: [],
+  };
+}
+
+/** The features the connection's server turned out to have, as far as known. */
+function featuresOf(connectionId: string) {
+  return featuresByConnection.get(connectionId) ?? ALL_FEATURES;
+}
+
+/** A full sync's issues: the open ones assigned to the viewer, and the tracked ones that closed. */
+async function fetchAssignedAndClosed(client: GitHubClient, config: GitHubConfig, workItems: ConnectorSyncWorkItem[]) {
+  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
+  const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
   const found = new Set(assigned.map((issue) => issue.url));
   const missing = workItems.flatMap((workItem) => {
     const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
     return ref ? [ref] : [];
   });
-  const closed = (await fetchIssues(client, missing)).filter((issue) => issue.state === "CLOSED");
-
-  return {
-    items: [...assigned, ...closed].map((issue) => toCandidate(connection, issue)),
-    workItemUpdates: [],
-  };
+  const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
+  return [...assigned, ...closed];
 }
 
-/** An issue as GitHub's REST API answers it, trimmed to what the plugin reads. */
+/**
+ * A check's issues (les-cabochons/ajour#1073): those assigned to the viewer
+ * that changed since the time, closed ones included so Ajour archives them,
+ * read with the same fields as a full sync. Issues that left the list wait
+ * for the next full sync. A check always follows a full sync, which found
+ * out what the server lacks.
+ */
+async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, since: string) {
+  const refs = (await listChangedIssues(client, config.connectionId, since)).filter((ref) =>
+    repositoryInScope(config, ref.repository),
+  );
+  return fetchIssues(client, refs, featuresOf(config.connectionId));
+}
+
+/** An issue as GitHub's REST API lists it, trimmed to what a check reads. */
 interface RestIssue {
-  node_id: string;
   number: number;
-  html_url: string;
-  title: string;
-  body: string | null;
-  state: "open" | "closed";
-  state_reason: "completed" | "not_planned" | "reopened" | "duplicate" | null;
   repository?: { full_name: string; archived?: boolean };
-  assignees?: { login: string }[] | null;
-  labels?: ({ name?: string; color?: string | null } | string)[];
   pull_request?: unknown;
-}
-
-function fromRest(issue: RestIssue): GitHubIssue {
-  return {
-    id: issue.node_id,
-    number: issue.number,
-    url: issue.html_url,
-    title: issue.title,
-    body: issue.body ?? "",
-    state: issue.state === "open" ? "OPEN" : "CLOSED",
-    stateReason: issue.state_reason ? (issue.state_reason.toUpperCase() as GitHubIssue["stateReason"]) : null,
-    repository: { nameWithOwner: issue.repository?.full_name ?? "" },
-    assignees: { nodes: (issue.assignees ?? []).map((assignee) => ({ login: assignee.login })) },
-    labels: {
-      nodes: (issue.labels ?? []).map((label) =>
-        typeof label === "string" ? { name: label, color: "" } : { name: label.name ?? "", color: label.color ?? "" },
-      ),
-    },
-  };
 }
 
 /**
@@ -267,7 +497,7 @@ function fromRest(issue: RestIssue): GitHubIssue {
  * time sends the ETag, and a 304 answers these issues again. A worker that
  * restarts asks again in full.
  */
-const changedIssues = new Map<string, { since: string; etag: string; issues: GitHubIssue[] }>();
+const changedIssues = new Map<string, { since: string; etag: string; refs: IssueRef[] }>();
 
 /** Forgets the cached changed-since answers, as a restarted worker would. */
 export function forgetChangedIssues() {
@@ -278,10 +508,10 @@ export function forgetChangedIssues() {
  * The issues assigned to the viewer that changed at or after `since`, open
  * or closed, pull requests left out (les-cabochons/ajour#1073).
  */
-async function listChangedIssues(client: GitHubClient, connectionId: string, since: string) {
+async function listChangedIssues(client: GitHubClient, connectionId: string, since: string): Promise<IssueRef[]> {
   const cached = changedIssues.get(connectionId);
   const known = cached?.since === since ? cached : undefined;
-  const issues: GitHubIssue[] = [];
+  const refs: IssueRef[] = [];
   let firstEtag: string | undefined;
   for (let page = 1; page <= MAX_CHANGED_PAGES; page += 1) {
     const answer = await client.restIfChanged<RestIssue[]>(
@@ -290,15 +520,18 @@ async function listChangedIssues(client: GitHubClient, connectionId: string, sin
       { filter: "assigned", state: "all", since, sort: "updated", direction: "desc", per_page: CHANGED_PAGE_SIZE, page },
       page === 1 ? known?.etag : undefined,
     );
-    if (answer.unchanged) return known?.issues ?? [];
+    if (answer.unchanged) return known?.refs ?? [];
     if (page === 1) firstEtag = answer.etag;
     // As the full sync's search, no pull request and no archived repository.
-    issues.push(...answer.value.filter((issue) => !issue.pull_request && !issue.repository?.archived).map(fromRest));
+    for (const issue of answer.value) {
+      if (!issue.pull_request && issue.repository && !issue.repository.archived)
+        refs.push({ repository: issue.repository.full_name, number: issue.number });
+    }
     if (answer.value.length < CHANGED_PAGE_SIZE) break;
   }
-  if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, issues });
+  if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, refs });
   else changedIssues.delete(connectionId);
-  return issues;
+  return refs;
 }
 
 export function requireIssueRef(config: GitHubConfig, sourceId: string) {

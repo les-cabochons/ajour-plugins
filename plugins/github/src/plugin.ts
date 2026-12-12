@@ -1,5 +1,6 @@
 import type {} from "@ajour/plugin-sdk/globals";
 import type { PluginModule } from "@ajour/plugin-sdk";
+import { listIssueComments, postIssueComment } from "./comments.ts";
 import { buildGitHubConfig } from "./config.ts";
 import { readIssueDescription, writeIssueDescription } from "./description-source.ts";
 import { fetchViewer, GitHubClient, syncPullRequests as syncGitHubPullRequests } from "./github.ts";
@@ -142,6 +143,14 @@ export const writeSettle: NonNullable<PluginModule["writeSettle"]> = async (conn
 /** The issue's current body, read when the user edits its description in Ajour. */
 export const readDescription: NonNullable<PluginModule["readDescription"]> = async (connection, request) =>
   await readIssueDescription(buildGitHubConfig(connection), request);
+
+/** A page of the issue's comments, for Ajour's item page. */
+export const listItemComments: NonNullable<PluginModule["listItemComments"]> = async (connection, request) =>
+  await listIssueComments(buildGitHubConfig(connection), request);
+
+/** Posts a comment on the issue at once, as Markdown. */
+export const postItemComment: NonNullable<PluginModule["postItemComment"]> = async (connection, request) =>
+  await postIssueComment(buildGitHubConfig(connection), request);
 
 /** Writes the user's edit, unless the issue's body changed since it was read. */
 export const writeDescription: NonNullable<PluginModule["writeDescription"]> = async (connection, request) =>

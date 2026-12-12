@@ -14,7 +14,12 @@ import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } fr
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
-const MAX_CHANGED_PAGES = 10;
+/**
+ * How many pages of changed issues a check lists before it gives up: GitHub
+ * still having more fails the check rather than report part of the list, and
+ * the next full sync reads them.
+ */
+const MAX_CHANGED_PAGES = 100;
 const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
@@ -394,7 +399,18 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string) 
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
 
-async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: IssueFeatures) {
+/**
+ * The issues `refs` name, read with the sync fields. A full sync's lookup of
+ * closed tracked issues skips any it can't read. A check's (`strict`) skips
+ * only an issue that no longer exists, and any other failure fails it, so
+ * the check never counts a part of its list as the whole.
+ */
+async function fetchIssues(
+  client: GitHubClient,
+  refs: IssueRef[],
+  features: IssueFeatures,
+  { strict = false }: { strict?: boolean } = {},
+) {
   const issues: GitHubIssue[] = [];
   for (let start = 0; start < refs.length; start += TRACKED_BATCH_SIZE) {
     const batch = refs.slice(start, start + TRACKED_BATCH_SIZE);
@@ -408,10 +424,12 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: Iss
       declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
       return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${syncFields(features)} } }`;
     });
+    const query = `query(${declarations.join(", ")}) { ${selections.join("\n")} }`;
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
-      data = await client.query(`query(${declarations.join(", ")}) { ${selections.join("\n")} }`, variables);
-    } catch {
+      data = strict ? await client.queryAllowingMissing(query, variables) : await client.query(query, variables);
+    } catch (error) {
+      if (strict) throw error;
       // A repository the token can no longer see fails the whole batch.
       // Retry one at a time so the others still report.
       if (batch.length > 1) {
@@ -481,7 +499,7 @@ async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, si
   const refs = (await listChangedIssues(client, config.connectionId, since)).filter((ref) =>
     repositoryInScope(config, ref.repository),
   );
-  return fetchIssues(client, refs, featuresOf(config.connectionId));
+  return fetchIssues(client, refs, featuresOf(config.connectionId), { strict: true });
 }
 
 /** An issue as GitHub's REST API lists it, trimmed to what a check reads. */
@@ -528,6 +546,11 @@ async function listChangedIssues(client: GitHubClient, connectionId: string, sin
         refs.push({ repository: issue.repository.full_name, number: issue.number });
     }
     if (answer.value.length < CHANGED_PAGE_SIZE) break;
+    if (page === MAX_CHANGED_PAGES) {
+      throw new Error(
+        "Too many issues changed since the last full sync to list them all. The next full sync reads them.",
+      );
+    }
   }
   if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, refs });
   else changedIssues.delete(connectionId);

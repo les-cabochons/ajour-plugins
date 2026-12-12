@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { forgetChangedIssues, syncIssues } from "../src/issues.ts";
-import { json, pluginConnection, stubGitHub, type GraphQLCall, type SeenRequest } from "./support/github-ajour.ts";
+import {
+  json,
+  PartialAnswer,
+  pluginConnection,
+  StatusAnswer,
+  stubGitHub,
+  type GraphQLCall,
+  type SeenRequest,
+} from "./support/github-ajour.ts";
 
 /*
  * Changed since (les-cabochons/ajour#1073): REST `GET /issues?since=` lists
@@ -204,6 +212,68 @@ describe("a changed-since sync", () => {
     expect(pages).toEqual([1, 2]);
     expect(numbersRead(calls).flat()).toHaveLength(101);
     expect(result.items).toHaveLength(101);
+  });
+
+  it("lists to the last page, past GitHub search's 1,000 results", async () => {
+    const pages: number[] = [];
+    const total = 1_050;
+    const issues = Object.fromEntries(Array.from({ length: total }, (_, index) => [index + 1, issue(index + 1)]));
+    stubGitHub(graphqlIssues(issues), (request) => {
+      const page = Number(request.query?.page);
+      pages.push(page);
+      const first = (page - 1) * 100 + 1;
+      return json(
+        Array.from({ length: Math.max(0, Math.min(100, total - first + 1)) }, (_, index) => restIssue(first + index)),
+      );
+    });
+
+    const result = await syncIssues(config, connection, [], { changedSince: SINCE });
+
+    expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(result.items).toHaveLength(total);
+  });
+
+  it("fails rather than report part of the list when GitHub still has pages at the plugin's ceiling", async () => {
+    stubGitHub(graphqlIssues({}), (request) =>
+      json(Array.from({ length: 100 }, (_, index) => restIssue(Number(request.query?.page) * 100 + index))),
+    );
+
+    await expect(syncIssues(config, connection, [], { changedSince: SINCE })).rejects.toThrow(
+      "Too many issues changed since the last full sync to list them all. The next full sync reads them.",
+    );
+  });
+
+  it.each([
+    ["GitHub is unavailable", () => new StatusAnswer(503)],
+    ["GitHub refuses the token's access", () => new StatusAnswer(403)],
+    ["GitHub's answer has an error", () => new Error("Something went wrong while executing your query.")],
+  ])("fails when %s for the changed issues, so freshness stays", async (_case, failure) => {
+    stubGitHub(
+      (call) => (call.query.includes("issue(number:") ? failure() : { nodes: [] }),
+      () => json([restIssue(1), restIssue(2)]),
+    );
+
+    await expect(syncIssues(config, connection, [], { changedSince: SINCE })).rejects.toThrow();
+  });
+
+  it("leaves out an issue deleted between the list and the read", async () => {
+    stubGitHub(
+      (call) =>
+        call.query.includes("issue(number:")
+          ? new PartialAnswer({ i0: { issue: issue(1) }, i1: { issue: null } }, [
+              {
+                type: "NOT_FOUND",
+                path: ["i1", "issue"],
+                message: "Could not resolve to an Issue with the number of 2.",
+              },
+            ])
+          : { nodes: [] },
+      () => json([restIssue(1), restIssue(2)]),
+    );
+
+    const result = await syncIssues(config, connection, [], { changedSince: SINCE });
+
+    expect(result.items.map((item) => item.sourceId)).toEqual(["https://github.com/acme/api/issues/1"]);
   });
 
   it("fails with GitHub's status when it refuses the list", async () => {

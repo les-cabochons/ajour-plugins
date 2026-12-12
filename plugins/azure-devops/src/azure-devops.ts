@@ -112,6 +112,11 @@ interface AzureDevOpsSyncContext {
   itemsBySourceId: Map<string, ConnectorImportCandidateInput>;
   /** Every fetched work item, open or not, with its state category. */
   allItems: Map<number, AzureWorkItem>;
+  /**
+   * The items the query or the asked source ids found, without the parents
+   * fetched only for context.
+   */
+  baseIds: Set<number>;
   stateInfo: Map<number, AzureStateInfo>;
   resolver: ReturnType<typeof createStateCategoryResolver>;
   fields: AzureMappedFields;
@@ -1176,6 +1181,7 @@ async function fetchAzureDevOpsSyncContext(
       items: [],
       itemsBySourceId: new Map(),
       allItems: new Map(),
+      baseIds: new Set(),
       stateInfo: new Map(),
       resolver,
       fields,
@@ -1280,6 +1286,7 @@ async function fetchAzureDevOpsSyncContext(
       items.map((item) => [item.sourceId, item] as const),
     ),
     allItems,
+    baseIds: baseCandidateIds,
     stateInfo,
     resolver,
     fields,
@@ -1694,14 +1701,15 @@ export async function syncAzureDevOpsConnection(
     options?.sourceIds,
     options?.changedSince,
   );
-  // Ajour's items the check fetched, open or done: the others didn't change.
+  // Ajour's items the check found changed, open or done: the others, a
+  // parent read only for context included, didn't change.
   const workItems = options?.changedSince
     ? allWorkItems.filter((workItem) => {
         const id = parseAzureWorkItemId(
           workItem.sourceId,
           config.organizationUrl,
         );
-        return id !== null && syncContext.allItems.has(id);
+        return id !== null && syncContext.baseIds.has(id);
       })
     : allWorkItems;
   const workItemUpdates = await buildAzureWorkItemUpdates(

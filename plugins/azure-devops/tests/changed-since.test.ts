@@ -15,15 +15,15 @@ const SINCE = "2026-10-21T00:00:00.000Z";
 
 let fixture: AzureFixture;
 
-/** The fixture service, whose WIQL answers only item 7 when the query asks for changed items. */
-function install() {
+/** The fixture service, whose WIQL answers only `changed` when the query asks for changed items. */
+function install(changed: number[] = [7]) {
   fixture = createAzureFixture(ORGANIZATION_URL);
   return installAjour(
     (request: RecordedHttpRequest) => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(request.query ?? {})) query.append(key, String(value));
       if (request.path.endsWith("/_apis/wit/wiql") && request.bodyText?.includes("System.ChangedDate] >=")) {
-        return { status: 200, json: { workItems: [{ id: 7 }] } };
+        return { status: 200, json: { workItems: changed.map((id) => ({ id })) } };
       }
       return fixture.answer({
         method: request.method,
@@ -74,6 +74,26 @@ describe("a changed-since sync", () => {
       return [request.path, ...(body.ids ?? []).map(String)];
     });
     expect(touched.some((entry) => entry.includes("42"))).toBe(false);
+  });
+
+  it("uploads estimates and reads comments only for the items that changed, not for a parent read for context", async () => {
+    // Task 42 changed; its parent, 40, didn't, and has an estimate waiting.
+    const fake = install([42]);
+    fixture.items.get(40)!.fields["System.WorkItemType"] = "Task";
+    const parent = {
+      localWorkItemId: "local-40",
+      sourceId: SOURCE(40),
+      originalEstimateHours: 6,
+      estimateSync: { originalEstimateHours: { baselineValue: null, remoteValue: null } },
+      commentsSince: "2026-10-20T00:00:00Z",
+    };
+
+    const result = await plugin.syncConnection!(connection(), [parent], { changedSince: SINCE });
+
+    expect(result.items.map((item) => item.sourceId)).toContain(SOURCE(40));
+    expect(result.workItemUpdates).toEqual([]);
+    expect(fake.requests.filter((request) => request.method === "PATCH")).toEqual([]);
+    expect(fake.requests.filter((request) => request.path.includes("/40/comments"))).toEqual([]);
   });
 
   it("keeps a full sync as it was: the whole query, and every settled item's comments", async () => {

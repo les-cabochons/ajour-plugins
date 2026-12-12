@@ -266,8 +266,11 @@ issues included, pull requests and archived repositories left out, then reads
 those issues with the full sync's GraphQL fields, so types and parents stay.
 It keeps the first page's ETag: the next check from the same time sends it as
 `If-None-Match`, and GitHub's 304, which costs no rate limit, stands for the
-same list. Full syncs still run at the
-connection's interval: only they see issues you were unassigned from.
+same list. It lists every page; past 10,000 changed issues it fails the check
+rather than send part of them, and Ajour runs a full sync next. A GraphQL
+failure while it reads them fails the check too, so Ajour never counts it as
+fresh; only an issue deleted in between is left out. Full syncs still run at
+the connection's interval: only they see issues you were unassigned from.
 
 ### Descriptions
 

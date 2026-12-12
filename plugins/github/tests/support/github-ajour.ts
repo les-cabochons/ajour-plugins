@@ -103,6 +103,11 @@ export class PartialAnswer {
   ) {}
 }
 
+/** A refusal of the GraphQL request itself, such as a 503 or a 403. */
+export class StatusAnswer {
+  constructor(readonly status: number) {}
+}
+
 /**
  * GitHub's GraphQL endpoint answered by `handler`, which returns the `data`,
  * an Error for GraphQL `errors`, or a `PartialAnswer`. REST answers `rest`
@@ -120,6 +125,7 @@ export function stubGitHub(
     calls.push(call);
     const data = handler(call);
     if (data instanceof PartialAnswer) return json({ data: data.data, errors: data.errors });
+    if (data instanceof StatusAnswer) return json({ message: "Unavailable" }, data.status);
     return json(data instanceof Error ? { errors: [{ message: data.message }] } : { data });
   }, options);
   return { calls, ...installed };

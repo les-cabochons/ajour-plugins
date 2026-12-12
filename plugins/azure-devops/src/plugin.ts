@@ -329,9 +329,14 @@ export const syncConnection: NonNullable<
     workItems,
     options,
   );
-  // A changed-since sync reads the comments of the open items it returns
-  // only: a new comment changes its item, and a done one is archived.
-  const returned = new Set(result.items.map((item) => item.sourceId));
+  // A changed-since sync reads the comments of the items it found changed
+  // only: a new comment changes its item. A parent returned only for
+  // context is open and not selectable.
+  const returned = new Set(
+    result.items
+      .filter((item) => item.selectable || item.stateDone)
+      .map((item) => item.sourceId),
+  );
   const commentItems = options?.changedSince
     ? workItems.filter((workItem) => returned.has(workItem.sourceId))
     : workItems;

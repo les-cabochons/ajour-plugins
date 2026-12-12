@@ -161,8 +161,9 @@ A round stays under the Forwarder's limit of 10 requests a second with a
 burst of 20: it sends 10 requests at once, then 8 a second. A change takes
 at most four requests, and a round reads the lookup listing at most once,
 for a delete or a Continue. So a round of 20 changes needs at
-most 82 with the listing, about 9 seconds, inside Ajour's 30-second
-operation timeout.
+most 82 with the listing, or 83 when the change marker's read link needs
+renewing (plus one HEAD to the marker's public host), about 9 seconds,
+inside Ajour's 30-second operation timeout.
 
 ### The running entry
 
@@ -205,8 +206,10 @@ entry.
   saved entry back as it was, with a `POST /integration/entries` of the
   same client reference, start, minutes, project, task and description, and
   answers the change with the start's failure. It does so with or without a
-  note, so ChronOps keeps the entry between rounds. Ajour sends Continue
-  again next round, still with the saved entry's old id, so the plugin finds
+  note, so ChronOps keeps the entry between rounds. After a failure, Ajour
+  sends Continue again next round; after a refusal (HTTP 400 or 422 to the
+  delete or the start), Ajour holds the change until the entry changes, and
+  then sends it, still with the saved entry's old id, so the plugin finds
   the entry put back by its client reference, whether or not the user wrote
   a note, changed the task or moved the start since, deletes it and starts
   the timer. A stop sent instead saves the entry put back with Ajour's

@@ -743,6 +743,35 @@ describe("API 4 refresh and assignees", () => {
     }
   });
 
+  it("writes a new title to System.Title as a JSON patch, with the state in the same update (ajour#1094)", async () => {
+    const fake = install();
+
+    await plugin.writeSettle!(connection(), {
+      sourceId: SOURCE(42),
+      state: "Closed",
+      title: "Login works on mobile",
+    });
+
+    const patches = fake.requests.filter((request) => request.method === "PATCH");
+    expect(patches.map(label)).toEqual(["PATCH /_apis/wit/workitems/42"]);
+    expect(patches[0]!.headers["content-type"]).toBe("application/json-patch+json");
+    expect(JSON.parse(patches[0]!.bodyText!)).toEqual(
+      expect.arrayContaining([
+        { op: "add", path: "/fields/System.Title", value: "Login works on mobile" },
+        { op: "add", path: "/fields/System.State", value: "Closed" },
+      ]),
+    );
+    expect(fixture.items.get(42)!.fields["System.Title"]).toBe("Login works on mobile");
+  });
+
+  it("refuses a title write without Edit work items", async () => {
+    install(READ_ONLY_ACCESS);
+
+    await expect(
+      plugin.writeSettle!(connection(READ_ONLY_ACCESS), { sourceId: SOURCE(42), title: "Renamed" }),
+    ).rejects.toThrow(/editWorkItems/);
+  });
+
   it("suggests local assignees without Identity access and refuses a read-only assignment", async () => {
     const fake = install(READ_ONLY_ACCESS);
     const readOnly = connection(READ_ONLY_ACCESS);

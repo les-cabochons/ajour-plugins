@@ -135,6 +135,15 @@ describe("connector manifest packaging contract", () => {
     expect(() => assertConnectorPluginManifest(manifest)).toThrow(/itemTypes/);
   });
 
+  it("declares that it writes titles, and rejects a title flag that isn't an object (ajour#1094)", () => {
+    expect(validManifest.capabilities.connector.title).toEqual({ write: true });
+    for (const title of [true, "yes", { write: "yes" }, { write: true, maxLength: 0 }]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.title = title;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/title/);
+    }
+  });
+
   it("declares that it sends labels, and rejects one that isn't an object", () => {
     expect(validManifest.capabilities.connector.labels).toEqual({});
     for (const labels of [true, [], "yes"]) {

@@ -362,6 +362,31 @@ describe("syncTimeEntries syncs the note as the description", () => {
       expect(retry.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Written in ChronOps" } });
     });
 
+    it("replaces the entry put back when the retry carries a note the user added since", async () => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      let startFails = true;
+      const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => (sent) =>
+        sent.path === startPath && startFails ? answer(503, { error: "unavailable" })(sent) : forward(sent),
+      );
+      await syncTimeEntries(connection, request([continued(saved.id)]));
+      const [restored] = fake.entries();
+
+      startFails = false;
+      ajour.requests.length = 0;
+      const retry = await syncTimeEntries(connection, request([continued(saved.id, "Written in Ajour")]));
+
+      const [timer] = fake.entries();
+      expect(ajour.requests.map((sent) => [sent.method, sent.path])).toEqual([
+        ["GET", "/integration/entries"],
+        ["DELETE", `/integration/entries/${restored!.id}`],
+        ["POST", startPath],
+        ["PATCH", `/integration/entries/${timer!.id}`],
+        ["GET", "/integration/entries"],
+      ]);
+      expect(fake.entries()).toMatchObject([{ endedAt: null, startedAt: countingSince, clientRef: "key-1", description: "Written in Ajour" }]);
+      expect(retry.results[0]).toMatchObject({ status: "synced", entry: { remoteId: timer!.id, running: true, note: "Written in Ajour" } });
+    });
+
     it("answers synced when only the start's answer was lost, since putting the entry back finds the timer under the key", async () => {
       const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
       const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => async (sent) => {
@@ -413,7 +438,7 @@ describe("syncTimeEntries syncs the note as the description", () => {
       expect(fake.entries()).toEqual([]);
     });
 
-    it("looks nothing up and puts nothing back when the Continue carries Ajour's note, which the retry sends again", async () => {
+    it("puts the saved entry back when the Continue carries Ajour's note too, and the retry starts with the note", async () => {
       const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
       let startFails = true;
       const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => (sent) =>
@@ -422,11 +447,15 @@ describe("syncTimeEntries syncs the note as the description", () => {
       const first = await syncTimeEntries(connection, request([continued(saved.id, "Written in Ajour")]));
 
       expect(ajour.requests.map((sent) => [sent.method, sent.path])).toEqual([
+        ["GET", "/integration/entries"],
         ["DELETE", `/integration/entries/${saved.id}`],
         ["POST", startPath],
+        ["POST", "/integration/entries"],
         ["GET", "/integration/entries"],
       ]);
       expect(first.results).toEqual([{ syncKey: "key-1", status: "failed", message: "ChronOps answered HTTP 503. Ajour tries again." }]);
+      // ChronOps keeps the entry between rounds, so the listing never shows it gone.
+      expect(fake.entries()).toMatchObject([{ endedAt: saved.endedAt, clientRef: "key-1", description: "Written in ChronOps" }]);
 
       startFails = false;
       const retry = await syncTimeEntries(connection, request([continued(saved.id, "Written in Ajour")]));
@@ -436,7 +465,7 @@ describe("syncTimeEntries syncs the note as the description", () => {
     });
   });
 
-  it("sends Ajour's note, and looks nothing up, on a Continue that carries one", async () => {
+  it("sends Ajour's note on a Continue that carries one", async () => {
     const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
     const { ajour, fake } = await withFake({ entries: [saved] });
     const countingSince = "2026-11-12T17:30:00.000Z";
@@ -446,7 +475,9 @@ describe("syncTimeEntries syncs the note as the description", () => {
     });
     await syncTimeEntries(connection, request([change]));
 
-    expect(ajour.requests.map((sent) => sent.method)).toEqual(["DELETE", "POST", "PATCH", "GET"]);
+    // The lookup still goes: only the listing knows the id of an entry a failed Continue put back.
+    expect(ajour.requests.map((sent) => sent.method)).toEqual(["GET", "DELETE", "POST", "PATCH", "GET"]);
+    expect(ajour.requests.find((sent) => sent.path === "/integration/entries/timer/start")?.body).toMatchObject({ description: "" });
     expect(fake.entries()).toMatchObject([{ endedAt: null, description: "" }]);
   });
 });

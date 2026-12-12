@@ -49,9 +49,9 @@ const AJOUR_SOURCE = "ajour";
  * under the key, its stop and a PATCH, or a Continue's DELETE, a timer start
  * whose answer was lost, the POST that puts the saved entry back and finds
  * the timer instead, and a PATCH. The lookup listing, read at most once a
- * round for a delete or for a Continue that keeps a description, adds one,
- * and the listing another. Half the burst, then 8 a second, leaves room for
- * a project sync and other tools behind the same address. The longest round,
+ * round for a delete or a Continue, adds one, and the listing another. Half
+ * the burst, then 8 a second, leaves room for a project sync and other tools
+ * behind the same address. The longest round,
  * 82 requests, then takes about 9 seconds, inside Ajour's 30-second
  * operation timeout.
  */
@@ -136,8 +136,8 @@ interface Round {
   unreachable: boolean;
   /**
    * The window's entries, read once, to find an entry by its client
-   * reference for a delete that has no remote id, or the description a
-   * Continue keeps.
+   * reference for a delete that has no remote id, or the saved entry a
+   * Continue replaces.
    */
   lookup?: ChronopsTimeEntry[];
   counts: Counts;
@@ -435,15 +435,16 @@ async function stop(
  * Continue: Ajour runs a saved entry again. ChronOps never runs a finished
  * entry again, and its client reference stays taken until it is deleted.
  * So the finished entry is deleted, which frees the reference, and the
- * timer starts with it. A 404 means a retry already deleted it. When
- * Ajour sends no note, ChronOps keeps its description, so the timer takes
- * the one the finished entry held, read from the window's listing before
- * the delete. Continue counts on today, so the entry is in the window. A
- * start that fails after that delete puts the entry back, so the retry
- * reads the description again.
+ * timer starts with it. A 404 means a retry already deleted it. The
+ * finished entry is read from the window's listing before the delete, with
+ * or without a note: a failed Continue may have put it back under a new id,
+ * which only the listing knows. When Ajour sends no note, ChronOps keeps its
+ * description, so the timer takes the one the finished entry held.
+ * Continue counts on today, so the entry is in the window. A start that
+ * fails after that delete puts the entry back, so the retry finds it again.
  */
 async function resume(round: Round, change: Upsert, remoteId: string) {
-  const saved = change.values.note === undefined ? await savedEntry(round, change, remoteId) : undefined;
+  const saved = await savedEntry(round, change, remoteId);
   const response = await send(round, { method: "DELETE", path: entryPath(saved?.id ?? remoteId) });
   if (!response.ok && response.status !== 404) return unsuccessful(round, change, response);
   const started = await start(round, change, saved?.description);

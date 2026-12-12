@@ -160,7 +160,7 @@ entries it leaves out would look deleted to Ajour.
 A round stays under the Forwarder's limit of 10 requests a second with a
 burst of 20: it sends 10 requests at once, then 8 a second. A change takes
 at most four requests, and a round reads the lookup listing at most once,
-for a delete or a Continue without a note. So a round of 20 changes needs at
+for a delete or a Continue. So a round of 20 changes needs at
 most 82 with the listing, about 9 seconds, inside Ajour's 30-second
 operation timeout.
 
@@ -196,9 +196,9 @@ entry.
 - **Continue**, a saved entry Ajour runs again, deletes the saved entry,
   which frees its client reference, then starts the timer with it from
   `countingSince`, as a start does. ChronOps never runs a finished entry
-  again. When Ajour sends no note, the plugin first reads the saved entry
-  from the window's listing, and the timer starts with its description, so
-  the delete never loses it.
+  again. The plugin first reads the saved entry from the window's listing,
+  with or without a note. When Ajour sends no note, the timer starts with
+  the saved entry's description, so the delete never loses it.
 
   When the start fails after the delete, the plugin puts the saved entry
   back as it was, with a `POST /integration/entries` of the same client
@@ -214,7 +214,9 @@ entry.
   answer at all, after which the plugin sends nothing more that round: if
   the timer started, the retry finds it under the key with its description;
   if it did not, the description is lost. A Continue that carries Ajour's
-  note puts nothing back, since the retry sends the note again.
+  note puts the entry back too, so ChronOps keeps it between rounds, and
+  the retry finds it by its client reference whether or not the user wrote
+  a note since.
 - **Discard** deletes the running entry.
 
 A start whose answer was lost leaves a timer under the key. When Ajour saved

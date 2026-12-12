@@ -338,6 +338,11 @@ export function assertConnectorPluginManifest(manifest) {
   if (labels !== undefined) {
     assertRecord(labels, "Connector manifest capabilities.connector.labels");
   }
+  // Changed since: the sync lists only the items changed after a time.
+  const changedSince = manifest.capabilities.connector?.changedSince;
+  if (changedSince !== undefined) {
+    assertRecord(changedSince, "Connector manifest capabilities.connector.changedSince");
+  }
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {
     assertRecord(description, "Connector manifest capabilities.connector.description");

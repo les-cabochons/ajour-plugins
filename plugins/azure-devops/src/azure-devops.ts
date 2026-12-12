@@ -124,6 +124,11 @@ interface AzureDevOpsSyncContext {
   candidateItems: AzureWorkItem[];
   /** Every fetched work item, open or not, with its state category: the query's and the candidates' parents. */
   allItems: Map<number, AzureWorkItem>;
+  /**
+   * The items the query or the asked source ids found, without the parents
+   * fetched only for context.
+   */
+  baseIds: Set<number>;
   stateInfo: Map<number, AzureStateInfo>;
   resolver: ReturnType<typeof createStateCategoryResolver>;
   fields: AzureMappedFields;
@@ -373,10 +378,20 @@ const DONE_STATE_NAMES = ["Closed", "Done", "Removed"] as const;
 function buildBaseWiqlQuery(
   queryScope: AzureDevOpsConnectionInput["queryScope"],
   ids?: readonly number[],
+  /**
+   * A changed-since sync (les-cabochons/ajour#1073): only the items changed
+   * at or after it, done ones included, so Ajour archives the ones that
+   * closed.
+   */
+  changedSince?: string,
 ) {
   const clauses = [
     ...hiddenTypeClauses(),
-    `[System.State] NOT IN (${DONE_STATE_NAMES.map((name) => `'${name}'`).join(", ")})`,
+    ...(changedSince
+      ? [`[System.ChangedDate] >= '${wiqlTime(changedSince)}'`]
+      : [
+          `[System.State] NOT IN (${DONE_STATE_NAMES.map((name) => `'${name}'`).join(", ")})`,
+        ]),
     ...(queryScope === "assigned_to_me" ? ["[System.AssignedTo] = @Me"] : []),
     ...(ids ? [`[System.Id] IN (${ids.join(", ")})`] : []),
   ];
@@ -385,6 +400,17 @@ function buildBaseWiqlQuery(
 FROM WorkItems
 WHERE ${clauses.join("\n  AND ")}
 ORDER BY [System.ChangedDate] DESC`;
+}
+
+/**
+ * The time a changed-since sync asks from, as WIQL reads it: an ISO time,
+ * rebuilt so nothing else reaches the query.
+ */
+function wiqlTime(changedSince: string) {
+  const time = new Date(changedSince);
+  if (Number.isNaN(time.getTime()))
+    throw new Error(`"${changedSince}" is not a time Azure DevOps can query.`);
+  return time.toISOString();
 }
 
 /** What `ajour.http` answers. */
@@ -556,18 +582,34 @@ function projectQueryPath(organizationUrl: string) {
 async function executeWiqlQuery(
   config: AzureDevOpsConnectionInput,
   query: string,
+  /**
+   * A changed-since sync (les-cabochons/ajour#1073): compare dates to the
+   * second, not the day, and fail rather than answer part of the list when
+   * more items changed than the query reads. It asks for one item more
+   * than it reads to tell.
+   */
+  changedSince = false,
 ): Promise<number[]> {
   const response = await requestAzureDevOps<AzureWiqlResponse>(
     config,
     projectQueryPath(config.organizationUrl),
     {
       method: "POST",
-      query: { $top: WIQL_TOP, "api-version": "7.1" },
+      query: {
+        $top: changedSince ? WIQL_TOP + 1 : WIQL_TOP,
+        ...(changedSince ? { timePrecision: true } : {}),
+        "api-version": "7.1",
+      },
       body: JSON.stringify({ query }),
     },
   );
 
-  return (response.workItems ?? []).map((item) => item.id);
+  const ids = (response.workItems ?? []).map((item) => item.id);
+  if (changedSince && ids.length > WIQL_TOP)
+    throw new Error(
+      `More than ${WIQL_TOP} work items changed since the last full sync. A full sync reads them.`,
+    );
+  return ids;
 }
 
 function chunkValues(values: number[], chunkSize: number) {
@@ -1134,6 +1176,7 @@ async function fetchAzureDevOpsSyncContext(
   config: AzureDevOpsConnectionInput,
   localSourceIds: ReadonlyMap<number, string> = new Map(),
   sourceIds?: string[],
+  changedSince?: string,
 ): Promise<AzureDevOpsSyncContext> {
   const resolver = createStateCategoryResolver(config, requestAzureDevOps);
   const fields = await resolveMappedFields(config);
@@ -1146,13 +1189,20 @@ async function fetchAzureDevOpsSyncContext(
           );
         return id;
       })
-    : await queryOpenWorkItems(config, localSourceIds);
+    : changedSince !== undefined
+      ? await executeWiqlQuery(
+          config,
+          buildBaseWiqlQuery(config.queryScope, undefined, changedSince),
+          true,
+        )
+      : await queryOpenWorkItems(config, localSourceIds);
   if (baseIds.length === 0) {
     return {
       items: [],
       itemsBySourceId: new Map(),
       candidateItems: [],
       allItems: new Map(),
+      baseIds: new Set(),
       stateInfo: new Map(),
       resolver,
       fields,
@@ -1244,6 +1294,7 @@ async function fetchAzureDevOpsSyncContext(
     ),
     candidateItems: candidates.map(({ workItem }) => workItem),
     allItems,
+    baseIds: baseCandidateIds,
     stateInfo,
     resolver,
     fields,
@@ -1835,17 +1886,36 @@ async function findDoneWorkItems(
   return doneItems;
 }
 
+/**
+ * A sync of the connection's items, or of `sourceIds` only. With
+ * `changedSince` (les-cabochons/ajour#1073), only the items changed at or
+ * after it, done ones included, and Ajour's items that didn't change are
+ * left out of every later step: their estimates and done states wait for
+ * the next full sync.
+ */
 export async function syncAzureDevOpsConnection(
   config: AzureDevOpsConnectionInput,
-  workItems: ConnectorSyncWorkItem[] = [],
-  options?: { sourceIds?: string[] },
+  allWorkItems: ConnectorSyncWorkItem[] = [],
+  options?: { sourceIds?: string[]; changedSince?: string },
 ): Promise<ConnectorPluginSyncResult> {
-  const localSourceIds = indexLocalSourceIds(config, workItems);
+  const localSourceIds = indexLocalSourceIds(config, allWorkItems);
   const syncContext = await fetchAzureDevOpsSyncContext(
     config,
     localSourceIds,
     options?.sourceIds,
+    options?.changedSince,
   );
+  // Ajour's items the check found changed, open or done: the others, a
+  // parent read only for context included, didn't change.
+  const workItems = options?.changedSince
+    ? allWorkItems.filter((workItem) => {
+        const id = parseAzureWorkItemId(
+          workItem.sourceId,
+          config.organizationUrl,
+        );
+        return id !== null && syncContext.baseIds.has(id);
+      })
+    : allWorkItems;
   const workItemUpdates = await buildAzureWorkItemUpdates(
     config,
     syncContext,

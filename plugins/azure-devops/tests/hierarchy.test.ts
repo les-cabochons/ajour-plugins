@@ -394,6 +394,68 @@ describe("the Azure DevOps sync of every type", () => {
     expect(result.contextItems).toHaveLength(450);
   });
 
+  it("asks only for open items, so 200 recently closed Features don't push out an older tracked Task", async () => {
+    const mine = { "System.AssignedTo": viewer };
+    const features = Array.from({ length: 200 }, (_, index) =>
+      workItem(500 + index, "Feature", {
+        ...mine,
+        "System.State": "Closed",
+        "System.ChangedDate": "2026-12-10T10:00:00Z",
+      }),
+    );
+    const task = workItem(900, "Task", {
+      ...mine,
+      "System.ChangedDate": "2026-11-01T10:00:00Z",
+    });
+    const { requests } = serveFixture(fixtureWith(...features, task));
+
+    const result = await plugin.syncConnection!(connection, [
+      { localWorkItemId: "local-900", sourceId: sourceId(900) },
+    ]);
+
+    expect(
+      result.items.map((item) => [item.externalId, item.stateDone]),
+    ).toEqual([["900", false]]);
+    const wiql = requests.find(
+      (request) => label(request) === "POST /_apis/wit/wiql",
+    );
+    expect(JSON.parse(wiql!.bodyText!).query).toContain(
+      "[System.State] NOT IN ('Closed', 'Done', 'Removed')",
+    );
+  });
+
+  it("reads tracked open items by id when the query comes back full, and keeps those still in scope", async () => {
+    const mine = { "System.AssignedTo": viewer };
+    const features = Array.from({ length: 200 }, (_, index) =>
+      workItem(500 + index, "Feature", {
+        ...mine,
+        "System.ChangedDate": "2026-12-10T10:00:00Z",
+      }),
+    );
+    const older = { "System.ChangedDate": "2026-11-01T10:00:00Z" };
+    serveFixture(
+      fixtureWith(
+        ...features,
+        workItem(900, "Task", { ...mine, ...older }),
+        // Reassigned: out of the connection's scope.
+        workItem(901, "Task", { "System.AssignedTo": alba, ...older }),
+        workItem(902, "Task", { ...mine, ...older, "System.State": "Closed" }),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(connection, [
+      { localWorkItemId: "local-900", sourceId: sourceId(900) },
+      { localWorkItemId: "local-901", sourceId: sourceId(901) },
+      { localWorkItemId: "local-902", sourceId: sourceId(902) },
+    ]);
+
+    const byId = new Map(result.items.map((item) => [item.externalId, item]));
+    expect(result.items).toHaveLength(202);
+    expect(byId.get("900")).toMatchObject({ stateDone: false, selected: true });
+    expect(byId.has("901")).toBe(false);
+    expect(byId.get("902")).toMatchObject({ stateDone: true });
+  });
+
   it("trims context to a budget so a sync with many children stays under Ajour's result limit", async () => {
     // Ajour's host measures a result with v8's serializer and refuses one
     // over 8 MiB (MAX_PLUGIN_RESULT_BYTES).
@@ -438,7 +500,9 @@ describe("the Azure DevOps sync of every type", () => {
       }),
     );
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    serveFixture(fixtureWith(...features, ...stories, ...tasks));
+    const { requests } = serveFixture(
+      fixtureWith(...features, ...stories, ...tasks),
+    );
 
     const result = await plugin.syncConnection!(connection, []);
 
@@ -457,6 +521,15 @@ describe("the Azure DevOps sync of every type", () => {
     );
     expect(contextIds.length).toBeGreaterThan(200);
     expect(contextIds.length).toBeLessThan(200 + tasks.length);
+    // Once a child doesn't fit, no further batch of children is read.
+    const childBatches = requests.filter(
+      (request) =>
+        label(request) === "POST /_apis/wit/workitemsbatch" &&
+        (JSON.parse(request.bodyText!) as { ids: number[] }).ids[0]! >= 100_000,
+    );
+    expect(childBatches.length).toBe(
+      Math.floor((contextIds.length - 200) / 200) + 1,
+    );
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/left out \d+ child work items/),
     );

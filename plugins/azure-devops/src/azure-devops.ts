@@ -58,6 +58,8 @@ export interface AzureDevOpsConnectionInput {
 const MAX_CANDIDATE_NOTE_LENGTH = 4000;
 /** The most work items one `workitemsbatch` request takes. */
 const BATCH_SIZE = 200;
+/** The most work items the sync's query returns, the most recently changed first. */
+const WIQL_TOP = 200;
 
 /** Ajour's limits for an item's texts. */
 const MAX_TITLE_LENGTH = 240;
@@ -356,13 +358,27 @@ function parseRelatedWorkItemId(
   return Number(match[1]);
 }
 
-/** Every work item type but the hidden and test ones, in the connection's scope. */
+/**
+ * The done states of Azure DevOps' Agile, Scrum, CMMI and Basic processes:
+ * their Completed and Removed categories. WIQL has no documented way to ask
+ * by state category on both Azure DevOps Services and Server, so the query
+ * names them. A done item comes from its tracked id instead.
+ */
+const DONE_STATE_NAMES = ["Closed", "Done", "Removed"] as const;
+
+/**
+ * The open items of every work item type but the hidden and test ones, in
+ * the connection's scope, or only those of `ids`.
+ */
 function buildBaseWiqlQuery(
   queryScope: AzureDevOpsConnectionInput["queryScope"],
+  ids?: readonly number[],
 ) {
   const clauses = [
     ...hiddenTypeClauses(),
+    `[System.State] NOT IN (${DONE_STATE_NAMES.map((name) => `'${name}'`).join(", ")})`,
     ...(queryScope === "assigned_to_me" ? ["[System.AssignedTo] = @Me"] : []),
+    ...(ids ? [`[System.Id] IN (${ids.join(", ")})`] : []),
   ];
 
   return `SELECT [System.Id]
@@ -546,7 +562,7 @@ async function executeWiqlQuery(
     projectQueryPath(config.organizationUrl),
     {
       method: "POST",
-      query: { $top: 200, "api-version": "7.1" },
+      query: { $top: WIQL_TOP, "api-version": "7.1" },
       body: JSON.stringify({ query }),
     },
   );
@@ -1089,6 +1105,31 @@ async function describeWorkItemStates(
   return new Map(entries);
 }
 
+/**
+ * The open work items in the connection's scope. A query that comes back
+ * full may have left out older ones, so Ajour's own items it didn't return
+ * are asked for by id, and those still in scope and open are kept: a cut
+ * never reads as a removal.
+ */
+async function queryOpenWorkItems(
+  config: AzureDevOpsConnectionInput,
+  localSourceIds: ReadonlyMap<number, string>,
+) {
+  const ids = await executeWiqlQuery(
+    config,
+    buildBaseWiqlQuery(config.queryScope),
+  );
+  if (ids.length < WIQL_TOP) return ids;
+  const found = new Set(ids);
+  const missing = [...localSourceIds.keys()].filter((id) => !found.has(id));
+  const kept = await Promise.all(
+    chunkValues(missing, WIQL_TOP).map((chunk) =>
+      executeWiqlQuery(config, buildBaseWiqlQuery(config.queryScope, chunk)),
+    ),
+  );
+  return [...ids, ...kept.flat()];
+}
+
 async function fetchAzureDevOpsSyncContext(
   config: AzureDevOpsConnectionInput,
   localSourceIds: ReadonlyMap<number, string> = new Map(),
@@ -1105,7 +1146,7 @@ async function fetchAzureDevOpsSyncContext(
           );
         return id;
       })
-    : await executeWiqlQuery(config, buildBaseWiqlQuery(config.queryScope));
+    : await queryOpenWorkItems(config, localSourceIds);
   if (baseIds.length === 0) {
     return {
       items: [],
@@ -1288,6 +1329,8 @@ async function fetchContextItems(
   const grandparents = new Map<ConnectorContextItem, number>();
   const leftOut = { parents: 0, children: 0 };
   let bytes = 0;
+  /** Set once an item doesn't fit: nothing more is added or read. */
+  let full = false;
   const sourceIdOf = (id: number) => {
     const workItem = fetchedItems.get(id);
     return workItem
@@ -1310,7 +1353,8 @@ async function fetchContextItems(
     );
     if (!item) return undefined;
     const size = serializedBytes(item);
-    if (bytes + size > budget) {
+    if (full || bytes + size > budget) {
+      full = true;
       leftOut[kind] += 1;
       return undefined;
     }
@@ -1345,7 +1389,7 @@ async function fetchContextItems(
   const remainingFields = contextEstimateFields(syncContext.fields);
   for (let start = 0; start < children.length; start += BATCH_SIZE) {
     const batch = children.slice(start, start + BATCH_SIZE);
-    if (bytes >= budget) {
+    if (full || bytes >= budget) {
       leftOut.children += batch.length;
       continue;
     }

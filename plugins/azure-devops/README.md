@@ -169,8 +169,14 @@ WIQL query leaves out each type in Azure DevOps' hidden types category and
 in the test, code review and feedback categories, then the same types by
 name. WIQL matches a category a server lacks to no type, without an error,
 so the names cover a server whose categories don't hold them. A Feature, an
-Epic or a custom type syncs like a Task. The query still returns at most
-200 work items.
+Epic or a custom type syncs like a Task. The query asks only for open
+items: it leaves out the states Closed, Done and Removed, the Completed and
+Removed states of Azure DevOps' processes, since WIQL has no documented way
+to ask by state category. Done items come from their tracked ids. The query
+returns at most 200 work items, the most recently changed first. When it
+comes back full, the items Ajour tracks that it left out are asked for by
+id, in the same scope, and those still open come too: a full query never
+reads as a removal.
 
 Each synced work item links to its parent, whatever its type, by the
 parent's own source id, built from the parent's project. A parent the token
@@ -186,8 +192,8 @@ of the sync.
 
 The context never makes a sync fail. Ajour refuses a sync result over
 8 MiB, so context items fill at most 2 MiB, and never take the result past
-6 MiB: the parents first, then as many children as fit. The plugin stops
-reading children once the budget is full. A child left out still opens from
+6 MiB: the parents first, then children until one doesn't fit. The plugin
+reads no further children after that one. A child left out still opens from
 its parent in Azure DevOps, and the plugin's log says how many were left
 out. In a test with 200 synced items of 60 children each, with long titles,
 a context item takes about 650 bytes, so about 3,100 fit.

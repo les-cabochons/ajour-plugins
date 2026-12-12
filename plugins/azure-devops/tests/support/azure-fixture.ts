@@ -135,6 +135,20 @@ function typeMatches(query: string, type: string) {
   return ![...list.matchAll(/'((?:[^']|'')+)'/g)].some((match) => match[1]!.replace(/''/g, "'") === type);
 }
 
+/** Whether a WIQL query's `[System.State] NOT IN (...)` clause, if any, lets this state through, in any case. */
+function stateMatches(query: string, state: string) {
+  const list = /\[System\.State\] NOT IN \(([^)]*)\)/.exec(query)?.[1] ?? "";
+  return ![...list.matchAll(/'((?:[^']|'')+)'/g)].some(
+    (match) => match[1]!.replace(/''/g, "'").toLowerCase() === state.toLowerCase(),
+  );
+}
+
+/** Whether a WIQL query's `[System.Id] IN (...)` clause, if any, names this id. */
+function idMatches(query: string, id: number) {
+  const list = /\[System\.Id\] IN \(([^)]*)\)/.exec(query)?.[1];
+  return list === undefined || list.split(",").some((value) => Number(value) === id);
+}
+
 /** The one-path SVG Azure DevOps answers for an icon. */
 export const TASK_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#F2CB1D" d="M2 2h12v12H2z"/></svg>';
@@ -482,15 +496,24 @@ export function createAzureFixture(organizationUrl: string) {
     if (method === "GET" && path === "/_apis/wit/fields") return json({ value: FIELDS });
     if (method === "POST" && path === "/_apis/wit/wiql") {
       const { query: wiql } = JSON.parse(request.body ?? "{}") as { query: string };
-      const open = [...items.values()].filter(
+      // As the real service: the query's own clauses, in its order, then `$top`.
+      const changed = (item: FixtureWorkItem) => String(item.fields["System.ChangedDate"] ?? "");
+      const ordered = [...items.values()];
+      if (wiql.includes("ORDER BY [System.ChangedDate] DESC"))
+        ordered.sort((left, right) => changed(right).localeCompare(changed(left)));
+      const found = ordered.filter(
         (item) =>
-          item.fields["System.State"] !== "Closed" &&
           item.fields["System.AssignedTo"] !== undefined &&
           (!wiql.includes("[System.AssignedTo] = @Me") ||
             (item.fields["System.AssignedTo"] as { id?: string }).id === VIEWER) &&
-          typeMatches(wiql, String(item.fields["System.WorkItemType"])),
+          typeMatches(wiql, String(item.fields["System.WorkItemType"])) &&
+          stateMatches(wiql, String(item.fields["System.State"] ?? "")) &&
+          idMatches(wiql, item.id),
       );
-      return json({ workItems: open.map((item) => ({ id: item.id })) });
+      const top = query.get("$top");
+      return json({
+        workItems: (top === null ? found : found.slice(0, Number(top))).map((item) => ({ id: item.id })),
+      });
     }
     if (method === "POST" && path === `/${PROJECT}/_apis/wit/wiql`) {
       return json({ workItems: [...items.keys()].map((id) => ({ id })) });

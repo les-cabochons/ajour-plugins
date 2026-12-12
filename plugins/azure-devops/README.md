@@ -199,6 +199,9 @@ its parent in Azure DevOps, and the plugin's log says how many were left
 out. In a test with 200 synced items of 60 children each, with long titles,
 a context item takes about 650 bytes, so about 3,100 fit.
 
+With a process profile on, a spec's whole tree joins as synced items, not
+context items: see [Spec trees](#spec-trees).
+
 Synced items stay flat for an Ajour that reads the older fields: `depth` 0,
 `selectable` true, done items included, and `childCount` 0. Titles, done
 items' included, are cut to Ajour's 240 characters. An Ajour without source items ignores
@@ -270,6 +273,61 @@ items changed, more than the query reads, the check fails rather than send
 part of them, and Ajour runs a full sync next. Azure DevOps
 answers a throttled request with `Retry-After` or `X-RateLimit-Delay`, and
 Ajour then keeps the connection to its interval.
+
+## Spec trees
+
+The manifest declares `specTrees` (les-cabochons/ajour#1077, Ajour's ADR
+0036). With a process profile on, Ajour sends the spec rules of the profiles
+on, per project, and a full sync also returns the whole tree of each spec in
+scope as backlog items, whoever has its work items, at any depth and past the
+query's 200. A spec is in scope when it is open, not a hidden type, and it is
+one of the connection's own items (assigned to you, or any open item with
+"Open tasks across organization"), the spec of one of them (the nearest work
+item up its parents that is a spec), or was created by you. A spec an agent
+creates through Ajour's MCP server counts as yours, since the agent writes
+with your token. With "Open tasks across organization" every open item the
+query returns brings its spec's tree, so the trees reach the limits below
+sooner.
+
+The plugin walks up the parents of your items through their hierarchy links,
+then searches WIQL for the open work items you created
+(`[System.CreatedBy] = @Me`): narrowed to the specs' types
+(`[System.WorkItemType] IN`) and tags (`[System.Tags] CONTAINS`), joined with
+OR, unless a rule is the top of a tree, which WIQL can't ask for. The search
+leaves out the hidden and test types and the done states, as the sync query
+does, and reads a page of 200 at a time by id (`[System.Id] > <last>`,
+`ORDER BY [System.Id]`). It then reads each tree a level at a time, from the
+hierarchy links of the level above: the children, 200 to a batch read, one
+batch after another, with the same fields and links as the sync's own items.
+A spec with 50 children and 450 grandchildren costs 4 batch reads per full
+sync, each two requests (the fields, then the links), plus the search. Rather than a WIQL `WorkItemLinks` query in recursive mode, which
+answers the whole tree at once, the plugin reads by parent: it needs every
+item's fields anyway, and a link query's filters on linked items and its
+result limits behave differently from one server version to the next, while
+batch reads are the same requests the sync already makes. A hidden type in a
+tree stays out, with what is under it, and the spec's own parent, such as an
+Epic, comes as a context item, never as a backlog item. A done work item of a
+tree comes only when Ajour already tracks it, so Ajour archives it as done;
+done items are still read, to find the open ones under them.
+
+Every tree comes whole or the sync fails, since Ajour reads a work item
+missing from a full sync as one that left its tree, and archives it. A work
+item that is gone or that the token can't read is left out, with what is
+under it, as Azure DevOps answers it as missing; any other failed read fails
+the sync, which applies nothing. So does a set of trees with more than 2,000
+work items to return (open, or done and tracked) or more than 10,000 read,
+done ones included; a result too large for Ajour; or a search for your specs
+that finds more than 1,000 of your open work items. After a failed full sync
+Ajour's last full sync time stays where it was, so every sync that comes due
+is a full sync again, and the changed-since checks stop: until the trees fit,
+or you turn the process profile off, the connection does not sync at all
+(les-cabochons/ajour#1129 would let the plugin send what it could read, with
+nothing archived).
+
+A changed-since check reads no tree: the trees refresh at the next full sync,
+and a check never removes one. Nor does a sync of source ids, such as a
+refresh or an upload of one item: it reads just those work items, whoever
+has them, as it always has.
 
 ## Activity
 

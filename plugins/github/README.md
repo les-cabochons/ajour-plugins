@@ -262,14 +262,18 @@ connection's **Process** section, in order, with overrides per repository.
   of sub-issues; `/to-tickets` makes its backlog items. The triage labels say
   who has an item: `ready-for-human` is you, `needs-info` someone else,
   `ready-for-agent` an agent, and so is an issue assigned to an agent
-  account. Putting an item with you assigns it to you and swaps the labels;
-  the reason is the newest comment that starts with `Needs you:`. Its
+  account. Each With change clears the labels that compete with it: putting
+  an item with you assigns it to you and labels it `ready-for-human`, with an
+  agent labels it `ready-for-agent`, and with nobody removes the triage
+  labels and unassigns it. The reason is the newest comment that starts with
+  `Needs you:`. Its
   handoff prompts are `/implement-spec {{item.url}}` for a spec and
   `/implement {{item.url}}` for an item.
 - **Wayfinder.** A map is the issue labelled `wayfinder:map`, shown as Map;
-  its tickets are sub-issues. A claimed (assigned to you) grilling or
-  prototype ticket is yours, and a research ticket is an agent's. Claiming
-  assigns the ticket to you; putting it with nobody unassigns it.
+  its tickets are sub-issues. Wayfinder claims a ticket by assigning it and
+  writes no other label, so a ticket is with whoever claimed it: you, someone
+  else, or an agent account set on the connection. Putting it with you or an
+  agent assigns it to you or the agent account; with nobody unassigns it.
 
 Both count Open as not started, Closed as done and Closed as not planned as
 dropped. Labels, sub-issues and the writes these profiles describe arrive in

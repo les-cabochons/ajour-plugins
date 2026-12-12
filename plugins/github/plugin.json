@@ -25,14 +25,21 @@
           "withChanges": {
             "you": {
               "addLabels": ["ready-for-human"],
-              "removeLabels": ["ready-for-agent"],
+              "removeLabels": ["ready-for-agent", "needs-info"],
               "assignee": "me"
             },
             "agent": {
               "addLabels": ["ready-for-agent"],
-              "removeLabels": ["ready-for-human"]
+              "removeLabels": ["ready-for-human", "needs-info"]
             },
-            "nobody": { "removeLabels": ["ready-for-agent", "ready-for-human"] }
+            "nobody": {
+              "removeLabels": [
+                "ready-for-agent",
+                "ready-for-human",
+                "needs-info"
+              ],
+              "assignee": "unassigned"
+            }
           },
           "reasonMarker": "Needs you:",
           "stateBuckets": {
@@ -52,21 +59,16 @@
         {
           "id": "wayfinder",
           "name": "Wayfinder",
-          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. Grilling and prototype items you claimed are yours; research is an agent's.",
+          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. Wayfinder claims an item by assigning it, so an item is with whoever claimed it: you, someone else or an agent account.",
           "spec": { "labels": ["wayfinder:map"], "showAs": "Map" },
           "with": [
-            {
-              "when": {
-                "labels": ["wayfinder:grilling", "wayfinder:prototype"],
-                "assignee": "me"
-              },
-              "with": "you"
-            },
-            { "when": { "labels": ["wayfinder:research"] }, "with": "agent" }
+            { "when": { "assignee": "agent" }, "with": "agent" },
+            { "when": { "assignee": "me" }, "with": "you" },
+            { "when": { "assignee": "someoneElse" }, "with": "someoneElse" }
           ],
           "withChanges": {
             "you": { "assignee": "me" },
-            "agent": {},
+            "agent": { "assignee": "agent" },
             "nobody": { "assignee": "unassigned" }
           },
           "stateBuckets": {

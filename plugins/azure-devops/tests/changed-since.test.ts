@@ -93,7 +93,8 @@ describe("a changed-since sync", () => {
 
     const result = await plugin.syncConnection!(connection(), [parent], { changedSince: SINCE });
 
-    expect(result.items.map((item) => item.sourceId)).toContain(SOURCE(40));
+    // Since ajour#364, the parent comes as a context item.
+    expect((result.contextItems ?? []).map((item) => item.sourceId)).toContain(SOURCE(40));
     expect(result.workItemUpdates).toEqual([]);
     expect(fake.requests.filter((request) => request.method === "PATCH")).toEqual([]);
     expect(fake.requests.filter((request) => request.path.includes("/40/comments"))).toEqual([]);

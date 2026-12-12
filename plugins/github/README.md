@@ -274,6 +274,18 @@ left out. A repository that is gone or that the token can no longer read
 fails the check. Full syncs still run at
 the connection's interval: only they see issues you were unassigned from.
 
+### Activity
+
+The manifest declares `activity`, so Ajour's backlog peek lists an issue's
+creation, closes, reopens and assignee changes, newest first
+(les-cabochons/ajour#1086). `listItemActivity` reads them from the issue's
+GraphQL timeline (`AssignedEvent`, `UnassignedEvent`, `ClosedEvent`,
+`ReopenedEvent`), at most 100, with who made each one by login. A close names
+the state the issues sync gives, Closed or Closed as not planned. A reopen
+whose close is past the events read names no previous state. The creation
+comes last, once every earlier event fits. Ajour reads it when the peek opens
+and never stores it. It needs only read access to issues.
+
 ### Descriptions
 
 The plugin declares `connector.description` with `write` and a `maxLength` of

@@ -92,8 +92,10 @@ export interface ConnectorImportCandidateInput {
   originalEstimateHours?: number;
   remainingEstimateHours?: number;
   completedEstimateHours?: number;
+  /** The parent's own source id, whatever its type; left out when there is none or the token can't read it. */
   parentSourceId?: string;
   parentTitle?: string;
+  /** For an older Ajour, which still reads them: always 0, true and 0. Ajour derives the depth from parent links. */
   depth: 0 | 1;
   selectable: boolean;
   selected?: boolean;
@@ -192,10 +194,34 @@ export interface ConnectorSettleWriteResult {
   stateCategory?: string;
   stateDone?: boolean;
   priority?: ConnectorPriorityLevel;
+  /** The tracker's id for the change, also on its activity changes. */
+  revision?: string;
+}
+
+/**
+ * A candidate's direct parent or direct child that is not a candidate itself.
+ * Ajour shows it as a source item that opens in Azure DevOps. An Ajour
+ * without source items ignores the field.
+ */
+export interface ConnectorContextItem {
+  sourceId: string;
+  externalId: string;
+  sourceUrl?: string;
+  title: string;
+  workItemType: string;
+  state?: string;
+  stateDone?: boolean;
+  /** The owner's display name; left out when no one is assigned. */
+  assignedTo?: string;
+  parentSourceId?: string;
+  remainingEstimateHours?: number;
 }
 
 export interface ConnectorPluginSyncResult {
+  /** The candidates: the items in the connection's scope, and the tracked ones that are done. */
   items: ConnectorImportCandidateInput[];
+  /** The items around the candidates. */
+  contextItems?: ConnectorContextItem[];
   workItemUpdates?: ConnectorSyncWorkItemUpdate[];
   /** The user, in the id space of comment authors. Needed with `commentFacts`. */
   viewer?: BacklogPerson;
@@ -772,4 +798,35 @@ export interface BacklogWriteDescriptionResult {
   outcome: "written" | "conflict";
   /** The description after the write, or as it is in a conflict. */
   description: ConnectorSyncedDescription;
+}
+
+/**
+ * Mirrors packages/shared/backlog-activity.ts (les-cabochons/ajour#1086):
+ * `listItemActivity`, declared as `capabilities.connector.activity`.
+ */
+export interface BacklogItemActivityRequest {
+  sourceId: string;
+  /** 1 to 100: how many of the newest changes to answer. */
+  limit: number;
+}
+
+export interface BacklogActivityChange {
+  /** Unique within the item. */
+  id: string;
+  kind: "created" | "state" | "assignee";
+  /** ISO 8601. */
+  at: string;
+  /** Who made it, in the id space of comment authors. */
+  actor?: BacklogPerson;
+  /** States, or people by display name. Absent means none. */
+  from?: string;
+  to?: string;
+  /** The revision a settle write answered for the write that made it. */
+  revision?: string;
+}
+
+export interface BacklogItemActivityResult {
+  viewer?: BacklogPerson;
+  /** Newest first, at most `limit`. */
+  changes: BacklogActivityChange[];
 }

@@ -21,12 +21,15 @@ export const HEAD_2 = "c0ffee00000000000000000000000000000000a2";
 
 export const ORIGINAL_ESTIMATE = "Microsoft.VSTS.Scheduling.OriginalEstimate";
 export const EFFORT = "Microsoft.VSTS.Scheduling.Effort";
+export const REMAINING_WORK = "Microsoft.VSTS.Scheduling.RemainingWork";
 
 export interface FixtureWorkItem {
   id: number;
   rev: number;
   fields: Record<string, unknown>;
   parent?: number;
+  /** Items linked as Related, which are neither parent nor child. */
+  related?: number[];
   markdown?: boolean;
 }
 
@@ -105,8 +108,46 @@ const AGILE_STATES = [
 const FIELDS = [
   { name: "Original Estimate", referenceName: ORIGINAL_ESTIMATE, type: "double", isQueryable: true },
   { name: "Effort", referenceName: EFFORT, type: "double", isQueryable: true },
+  { name: "Remaining Work", referenceName: REMAINING_WORK, type: "double", isQueryable: true },
   { name: "Priority", referenceName: "Microsoft.VSTS.Common.Priority", type: "integer", isQueryable: true },
 ];
+
+/** The categories of the types that have some beyond their own, as `workitemtypecategories` lists them. */
+const TYPE_CATEGORIES: Record<string, string[]> = {
+  "Test Case": ["Microsoft.TestCaseCategory", "Microsoft.HiddenCategory"],
+  "Test Plan": ["Microsoft.TestPlanCategory", "Microsoft.HiddenCategory"],
+  "Shared Steps": ["Microsoft.SharedStepCategory", "Microsoft.HiddenCategory"],
+  "Code Review Request": ["Microsoft.CodeReviewRequestCategory", "Microsoft.HiddenCategory"],
+  Epic: ["Microsoft.EpicCategory"],
+  Feature: ["Microsoft.FeatureCategory"],
+};
+
+/**
+ * Whether a WIQL query's type clauses let an item of this type through: an
+ * old query naming types with `=`, and `NOT IN GROUP` and `NOT IN` clauses.
+ */
+function typeMatches(query: string, type: string) {
+  const named = [...query.matchAll(/\[System\.WorkItemType\] = '([^']+)'/g)].map((match) => match[1]);
+  if (named.length > 0 && !named.includes(type)) return false;
+  const groups = [...query.matchAll(/\[System\.WorkItemType\] NOT IN GROUP '([^']+)'/g)].map((match) => match[1]);
+  if ((TYPE_CATEGORIES[type] ?? []).some((category) => groups.includes(category))) return false;
+  const list = /\[System\.WorkItemType\] NOT IN \(([^)]*)\)/.exec(query)?.[1] ?? "";
+  return ![...list.matchAll(/'((?:[^']|'')+)'/g)].some((match) => match[1]!.replace(/''/g, "'") === type);
+}
+
+/** Whether a WIQL query's `[System.State] NOT IN (...)` clause, if any, lets this state through, in any case. */
+function stateMatches(query: string, state: string) {
+  const list = /\[System\.State\] NOT IN \(([^)]*)\)/.exec(query)?.[1] ?? "";
+  return ![...list.matchAll(/'((?:[^']|'')+)'/g)].some(
+    (match) => match[1]!.replace(/''/g, "'").toLowerCase() === state.toLowerCase(),
+  );
+}
+
+/** Whether a WIQL query's `[System.Id] IN (...)` clause, if any, names this id. */
+function idMatches(query: string, id: number) {
+  const list = /\[System\.Id\] IN \(([^)]*)\)/.exec(query)?.[1];
+  return list === undefined || list.split(",").some((value) => Number(value) === id);
+}
 
 /** The one-path SVG Azure DevOps answers for an icon. */
 export const TASK_ICON_SVG =
@@ -362,7 +403,21 @@ export function createAzureFixture(organizationUrl: string) {
     return id;
   }
 
-  function workItemJson(item: FixtureWorkItem, fieldNames?: string[], relations = false) {
+  /** Each item's children, by parent id. */
+  function childrenByParent() {
+    const children = new Map<number, number[]>();
+    for (const item of items.values()) {
+      if (item.parent !== undefined) children.set(item.parent, [...(children.get(item.parent) ?? []), item.id]);
+    }
+    return children;
+  }
+
+  function workItemJson(
+    item: FixtureWorkItem,
+    fieldNames?: string[],
+    relations = false,
+    children = childrenByParent(),
+  ) {
     const fields = fieldNames
       ? Object.fromEntries(Object.entries(item.fields).filter(([name]) => fieldNames.includes(name)))
       : item.fields;
@@ -370,11 +425,22 @@ export function createAzureFixture(organizationUrl: string) {
       id: item.id,
       rev: item.rev,
       fields,
+      // As the real service: the parent and the children as hierarchy links, and other links beside them.
       ...(relations
         ? {
-            relations: item.parent
-              ? [{ rel: "System.LinkTypes.Hierarchy-Reverse", url: `${organizationUrl}/_apis/wit/workItems/${item.parent}` }]
-              : [],
+            relations: [
+              ...(item.parent
+                ? [{ rel: "System.LinkTypes.Hierarchy-Reverse", url: `${organizationUrl}/_apis/wit/workItems/${item.parent}` }]
+                : []),
+              ...(children.get(item.id) ?? []).map((child) => ({
+                rel: "System.LinkTypes.Hierarchy-Forward",
+                url: `${organizationUrl}/_apis/wit/workItems/${child}`,
+              })),
+              ...(item.related ?? []).map((id) => ({
+                rel: "System.LinkTypes.Related",
+                url: `${organizationUrl}/_apis/wit/workItems/${id}`,
+              })),
+            ],
           }
         : {}),
       // As the real service: the formats only for a request that names no fields.
@@ -434,20 +500,33 @@ export function createAzureFixture(organizationUrl: string) {
       return Number.isInteger(limit) ? list.slice(0, limit) : list;
     };
     if (method === "POST" && path === "/_apis/wit/wiql") {
-      const open = [...items.values()].filter(
-        (item) => item.fields["System.State"] !== "Closed" && item.fields["System.AssignedTo"] !== undefined,
+      const { query: wiql } = JSON.parse(request.body ?? "{}") as { query: string };
+      // As the real service: the query's own clauses, in its order, then `$top`.
+      const changed = (item: FixtureWorkItem) => String(item.fields["System.ChangedDate"] ?? "");
+      const ordered = [...items.values()];
+      if (wiql.includes("ORDER BY [System.ChangedDate] DESC"))
+        ordered.sort((left, right) => changed(right).localeCompare(changed(left)));
+      const found = ordered.filter(
+        (item) =>
+          item.fields["System.AssignedTo"] !== undefined &&
+          (!wiql.includes("[System.AssignedTo] = @Me") ||
+            (item.fields["System.AssignedTo"] as { id?: string }).id === VIEWER) &&
+          typeMatches(wiql, String(item.fields["System.WorkItemType"])) &&
+          stateMatches(wiql, String(item.fields["System.State"] ?? "")) &&
+          idMatches(wiql, item.id),
       );
-      return json({ workItems: top(open.map((item) => ({ id: item.id }))) });
+      return json({ workItems: top(found.map((item) => ({ id: item.id }))) });
     }
     if (method === "POST" && path === `/${PROJECT}/_apis/wit/wiql`) {
       return json({ workItems: top([...items.keys()].map((id) => ({ id }))) });
     }
     if (method === "POST" && path === "/_apis/wit/workitemsbatch") {
       const batch = JSON.parse(request.body ?? "{}") as { ids: number[]; fields?: string[]; $expand?: string };
+      const children = childrenByParent();
       return json({
         value: batch.ids
           .flatMap((id) => (items.has(id) ? [items.get(id)!] : []))
-          .map((item) => workItemJson(item, batch.fields, batch.$expand === "Relations")),
+          .map((item) => workItemJson(item, batch.fields, batch.$expand === "Relations", children)),
       });
     }
 
@@ -473,7 +552,9 @@ export function createAzureFixture(organizationUrl: string) {
       return { status: 200, headers: { "content-type": "image/svg+xml" }, body: TASK_ICON_SVG };
     }
 
-    const typeInfo = new RegExp(`^/${PROJECT}/_apis/wit/workitemtypes/([^/]+)/(states|fields)$`).exec(path);
+    const typeInfo = new RegExp(
+      `^/(?:${PROJECT}|${OTHER_PROJECT})/_apis/wit/workitemtypes/([^/]+)/(states|fields)$`,
+    ).exec(path);
     if (typeInfo && method === "GET") {
       return json({ value: typeInfo[2] === "states" ? AGILE_STATES : FIELDS });
     }

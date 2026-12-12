@@ -359,6 +359,7 @@ describe("the source entrypoint", () => {
       "getPullRequestContent",
       "getPullRequestConversation",
       "getPullRequestVersions",
+      "listItemActivity",
       "listItemComments",
       "listSettleStates",
       "mergePullRequest",
@@ -571,12 +572,12 @@ describe.each(scenarios)(
         moduleExports.validateConnection!(
           connection({
             estimateFieldsByType: JSON.stringify({
-              Bug: { remainingEstimateFieldName: "Remaining Work" },
+              Bug: { remainingEstimateFieldName: "Story Points" },
             }),
           }),
           { capabilities: ["connector"] },
         ),
-      ).rejects.toThrow(/Bug.*"Remaining Work" was not found/);
+      ).rejects.toThrow(/Bug.*"Story Points" was not found/);
     });
 
     it("describes item types: icon, fields and proposals, then the project's other types", async () => {

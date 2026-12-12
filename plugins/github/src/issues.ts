@@ -501,23 +501,23 @@ export async function syncIssues(
   const client = new GitHubClient(config.connectionId);
   // A check lists only the user's changed issues: spec trees wait for the
   // next full sync, and Ajour archives nothing after a check.
-  const { candidates, subIssues: read } = options.changedSince
+  const { candidates, subIssues: treeSubIssues } = options.changedSince
     ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
     : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
   const features = featuresOf(config.connectionId);
   const items = candidates.map((issue) => toCandidate(connection, issue));
   const itemBytes = serializedBytes(items);
-  if (read.size > 0 && itemBytes > RESULT_BUDGET_BYTES) {
+  if (treeSubIssues.size > 0 && itemBytes > RESULT_BUDGET_BYTES) {
     throw new Error(
       "The spec trees hold more than Ajour can take in one sync. Turn off the process profile, or split the spec. The sync was not applied.",
     );
   }
   const budget = Math.max(0, Math.min(CONTEXT_BUDGET_BYTES, RESULT_BUDGET_BYTES - itemBytes));
   const subIssues = new Map([
-    ...read,
+    ...treeSubIssues,
     ...(await fetchSubIssues(
       client,
-      candidates.filter((issue) => !read.has(issue.id)),
+      candidates.filter((issue) => !treeSubIssues.has(issue.id)),
       features,
     )),
   ]);
@@ -581,7 +581,11 @@ function specFacts(issue: SpecCandidate): SpecFacts {
   };
 }
 
-/** The sub-issues of each issue, read with the sync fields, so each can be a candidate. */
+/**
+ * The sub-issues of each issue, read with the sync fields, so each can be a
+ * candidate. GitHub allows 100 sub-issues per issue, so one page holds them
+ * all and no tree is cut short.
+ */
 function treeQuery(features: IssueFeatures) {
   return `query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on Issue { id subIssues(first: 100) { nodes { ${syncFields(features)} } } } }

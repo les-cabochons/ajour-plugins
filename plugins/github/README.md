@@ -296,7 +296,9 @@ on, per repository, and a full sync also returns the whole tree of each spec
 in scope as backlog items, whoever has its issues. A spec is in scope when it
 is open, in a repository the connection reads, and it is assigned to you, is
 the spec of an issue assigned to you (the nearest issue up its parents that
-is a spec), or was created by you. The plugin walks up the parents of your
+is a spec), or was created by you. A spec an agent creates through Ajour's
+MCP server counts as yours, since the agent writes with your token. The
+plugin walks up the parents of your
 issues, searches `author:@me` for your open issues, narrowed to the specs'
 labels when every rule is a label rule, then reads the sub-issues a level at
 a time, ten parents per query. A sub-issue in a repository the connection

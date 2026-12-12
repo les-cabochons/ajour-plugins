@@ -281,13 +281,22 @@ The manifest declares `specTrees` (les-cabochons/ajour#1077, Ajour's ADR
 on, per project, and a full sync also returns the whole tree of each spec in
 scope as backlog items, whoever has its work items, at any depth and past the
 query's 200. A spec is in scope when it is open, not a hidden type, and it is
-one of the connection's own items (assigned to you, or any open item with
-"Open tasks across organization"), the spec of one of them (the nearest work
-item up its parents that is a spec), or was created by you. A spec an agent
-creates through Ajour's MCP server counts as yours, since the agent writes
-with your token. With "Open tasks across organization" every open item the
-query returns brings its spec's tree, so the trees reach the limits below
-sooner.
+one of your items, the spec of one of them (the nearest work item up its
+parents that is a spec), or was created by you. Your items are the query's
+items assigned to you. With "Open tasks across organization", whose query
+returns anyone's open items, the plugin asks which of them are yours with the
+scope's own search narrowed to you and to their ids
+(`[System.AssignedTo] = @Me AND [System.Id] IN (...)`, 200 ids a query), and
+only those bring a spec: someone else's item never does, or the most recently
+changed items of the whole organization would bring their trees. A spec an
+agent creates through Ajour's MCP server counts as yours, since the agent
+writes with your token.
+
+With "Open tasks across organization" the scope's own query, not the trees,
+keeps the open work items Ajour tracks: once its 200 fill, it asks for the
+tracked ones by id, as it did before spec trees. Turning the process profile
+off stops new trees from joining, and the items already in stay while they
+are open, as any other item of the scope does.
 
 The plugin walks up the parents of your items through their hierarchy links,
 at most 20 parents up, from the items the sync returns: an item past the
@@ -309,7 +318,11 @@ item's fields anyway, and a link query's filters on linked items and its
 result limits behave differently from one server version to the next, while
 batch reads are the same requests the sync already makes. A hidden type in a
 tree stays out, with what is under it, and the spec's own parent, such as an
-Epic, comes as a context item, never as a backlog item. A done work item of a
+Epic, comes as a context item, never as a backlog item. Inside a tree the
+plugin knows a hidden type by its English name only, since a type's category
+would take another request per project: a hidden or test type that a
+localized server names otherwise, which the sync query's category clauses
+leave out, joins a tree. A done work item of a
 tree comes only when Ajour already tracks it, so Ajour archives it as done;
 done items are still read, to find the open ones under them.
 

@@ -370,3 +370,159 @@ describe("Azure DevOps spec trees", () => {
     expect(batches(requests).flatMap((batch) => batch.ids)).not.toContain(1002);
   });
 });
+
+describe("Azure DevOps spec trees under Open tasks across organization", () => {
+  const organization = () => pluginConnection({ queryScope: "project_open_tasks" });
+  /** 200 of Alba's Tasks changed after everything else: the base query comes back full. */
+  const recentTasks = () =>
+    Array.from({ length: 200 }, (_, index) =>
+      workItem(9000 + index, "Task", { ...albas, "System.ChangedDate": "2026-12-10T10:00:00Z" }),
+    );
+
+  it("walks up only from the user's own items: someone else's item in scope pulls in no spec", async () => {
+    // The fixture's base query finds only assigned items, so the unassigned ones are past the scope's 200.
+    const { requests } = serveFixture(
+      fixtureWith(
+        workItem(10, "Feature"),
+        workItem(11, "Task", albas, { parent: 10 }),
+        workItem(12, "Product Backlog Item", {}, { parent: 10 }),
+        workItem(20, "Feature", albas),
+        workItem(21, "Product Backlog Item", {}, { parent: 20 }),
+        workItem(30, "Feature"),
+        workItem(31, "Task", mine, { parent: 30 }),
+        workItem(32, "Product Backlog Item", {}, { parent: 30 }),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(organization(), [], { specTrees: FEATURES } as never);
+
+    expect(result.items.map((item) => item.externalId).sort()).toEqual(["11", "20", "30", "31", "32"]);
+    // Which of the scope's items are the user's: one WIQL over their ids.
+    const assigned = wiqlQueries(requests).filter(
+      ({ query }) => query.includes("[System.AssignedTo] = @Me") && query.includes("[System.Id] IN"),
+    );
+    expect(assigned).toHaveLength(1);
+  });
+
+  it("keeps the tracked items through the scope's own query, and brings no new tree item, with or without spec rules", async () => {
+    const fixture = fixtureWith(
+      ...recentTasks(),
+      workItem(10, "Feature", albas),
+      workItem(11, "Product Backlog Item", albas, { parent: 10 }),
+      // New in the tree since the last sync: not tracked, and past the scope's 200.
+      workItem(12, "Product Backlog Item", albas, { parent: 10 }),
+    );
+    const tracked = [10, 11].map((id) => ({ localWorkItemId: `local-${id}`, sourceId: sourceId(id) }));
+    serveFixture(fixture);
+
+    for (const options of [{ specTrees: FEATURES }, undefined]) {
+      const result = await plugin.syncConnection!(organization(), tracked, options as never);
+      const ids = new Set(result.items.map((item) => item.externalId));
+      expect(ids.size).toBe(202);
+      expect(ids.has("10") && ids.has("11")).toBe(true);
+      expect(ids.has("12")).toBe(false);
+    }
+  });
+});
+
+describe("Azure DevOps spec tree reads that fail or stop", () => {
+  const busy = { status: 500, json: { message: "The service is busy." } };
+  const throttled = { status: 429, json: { message: "Too many requests." } };
+  const batchIds = (request: RecordedHttpRequest) =>
+    label(request) === "POST /_apis/wit/workitemsbatch" ? (JSON.parse(request.bodyText!) as { ids: number[] }).ids : [];
+
+  for (const failure of [busy, throttled]) {
+    it(`fails the sync when a read up the parents answers ${failure.status}`, async () => {
+      serveFixture(
+        fixtureWith(
+          workItem(1, "Epic"),
+          workItem(10, "Feature", {}, { parent: 1 }),
+          workItem(11, "Product Backlog Item", {}, { parent: 10 }),
+          workItem(12, "Task", mine, { parent: 11 }),
+        ),
+        // Item 10 is read first on the walk up: the base read's parents stop at 11.
+        { override: (request) => (batchIds(request).includes(10) ? failure : undefined) },
+      );
+
+      await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(
+        new RegExp(failure.json.message),
+      );
+    });
+
+    it(`fails the sync when the read of the specs the user created answers ${failure.status}`, async () => {
+      serveFixture(
+        fixtureWith(
+          workItem(20, "Feature", { "System.CreatedBy": viewer }),
+          workItem(21, "Product Backlog Item", {}, { parent: 20 }),
+        ),
+        { override: (request) => (batchIds(request).includes(20) ? failure : undefined) },
+      );
+
+      await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(
+        new RegExp(failure.json.message),
+      );
+    });
+  }
+
+  it("stops the walk up at a parent the service answers null for", async () => {
+    const fixture = fixtureWith(
+      workItem(10, "Feature"),
+      workItem(11, "Product Backlog Item", {}, { parent: 10 }),
+      workItem(12, "Task", mine, { parent: 11 }),
+    );
+    serveFixture(fixture, {
+      // The token can't read item 10, the spec above the user's item.
+      override: (request) => {
+        const ids = batchIds(request);
+        if (!ids.includes(10)) return undefined;
+        const body = JSON.parse(request.bodyText!) as { ids: number[] };
+        const answer = fixture.answer({
+          method: "POST",
+          path: request.path,
+          query: new URLSearchParams(),
+          body: JSON.stringify({ ...body, ids: ids.filter((id) => id !== 10) }),
+        });
+        const value = (answer.json as { value: unknown[] }).value;
+        return { status: 200, json: { value: ids.map((id) => (id === 10 ? null : value.shift())) } };
+      },
+    });
+
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+
+    expect(result.items.map((item) => item.externalId)).toEqual(["12"]);
+  });
+
+  it("walks at most 20 parents up from the user's item", async () => {
+    /** The user's Task under a chain of `levels` PBIs, with a Feature on top. */
+    const chain = (levels: number) => {
+      const items = [workItem(100, "Feature")];
+      for (let level = 1; level <= levels; level += 1)
+        items.push(workItem(100 + level, "Product Backlog Item", {}, { parent: 100 + level - 1 }));
+      items.push(workItem(500, "Task", mine, { parent: 100 + levels }));
+      return items;
+    };
+
+    // The Feature 20 parents up joins with its tree, 21 up it doesn't.
+    serveFixture(fixtureWith(...chain(19)));
+    const near = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+    expect(near.items.map((item) => item.externalId)).toContain("100");
+    expect(near.items).toHaveLength(21);
+
+    vi.unstubAllGlobals();
+    serveFixture(fixtureWith(...chain(20)));
+    const far = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+    expect(far.items.map((item) => item.externalId)).toEqual(["500"]);
+  });
+
+  it("fails the sync when the trees take the result past 6 MiB", async () => {
+    // 110 items with a description of 64,000 characters, the most a candidate carries: about 7 MB.
+    const long = { "System.Description": "x".repeat(64_000) };
+    const items = [workItem(1000, "Feature", { ...mine, ...long })];
+    for (let id = 1001; id < 1110; id += 1) items.push(workItem(id, "Product Backlog Item", long, { parent: 1000 }));
+    serveFixture(fixtureWith(...items));
+
+    await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(
+      /The spec trees hold more than Ajour can take in one sync.*The sync was not applied/,
+    );
+  });
+});

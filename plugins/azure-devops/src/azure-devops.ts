@@ -1356,9 +1356,35 @@ function specTreeReader(
 type SpecTreeReader = ReturnType<typeof specTreeReader>;
 
 /**
+ * The items of the query that pull in a spec: under "Work items assigned to
+ * me", all of them; under "Open tasks across organization", whose query
+ * finds anyone's, only those assigned to the user, found by the scope's own
+ * search narrowed to them and to the query's ids, 200 at a time. Someone
+ * else's item never pulls in a spec, or the most recently changed items of
+ * the whole organization would bring their trees, and keep them.
+ */
+async function itemsThatPullInSpecs(
+  config: AzureDevOpsConnectionInput,
+  baseItems: readonly AzureWorkItem[],
+) {
+  if (config.queryScope === "assigned_to_me") return baseItems;
+  const found = await Promise.all(
+    chunkValues(
+      baseItems.map((item) => item.id),
+      WIQL_TOP,
+    ).map((chunk) =>
+      executeWiqlQuery(config, buildBaseWiqlQuery("assigned_to_me", chunk)),
+    ),
+  );
+  const assigned = new Set(found.flat());
+  return baseItems.filter((item) => assigned.has(item.id));
+}
+
+/**
  * The open specs in scope, by id: each of the user's items that is a spec,
- * the nearest spec up the parents of the others, and the specs the user
- * created. A hidden type is never a spec.
+ * the nearest spec up the parents of the others (see
+ * `itemsThatPullInSpecs`), and the specs the user created. A hidden type is
+ * never a spec.
  */
 async function findSpecs(
   config: AzureDevOpsConnectionInput,
@@ -1375,7 +1401,7 @@ async function findSpecs(
 
   // Up the parents of each of the user's items to its nearest spec.
   let frontier = new Set<number>();
-  for (const item of read.baseItems) {
+  for (const item of await itemsThatPullInSpecs(config, read.baseItems)) {
     const parentId = getParentId(item);
     if (isSpec(scope, specFactsOf(item))) addSpec(item);
     else if (parentId !== null) frontier.add(parentId);

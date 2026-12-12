@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
-import { pluginConnection, stubGitHub as stubGraphQL } from "./support/github-ajour.ts";
+import { PartialAnswer, pluginConnection, stubGitHub as stubGraphQL } from "./support/github-ajour.ts";
 import { ISSUE_SETTLE_STATES, parseIssueUrl, syncIssues, writeIssueSettle } from "../src/issues.ts";
 
 const config = buildGitHubConfig(pluginConnection({ exclude: "acme/legacy" }));
@@ -18,6 +18,22 @@ function issue(number: number, overrides: Record<string, unknown> = {}) {
     repository: { nameWithOwner: "acme/api" },
     assignees: { nodes: [{ login: "octocat" }] },
     labels: { nodes: [] },
+    ...overrides,
+  };
+}
+
+/** A parent or sub-issue as the sync reads it: no body or labels. */
+function related(number: number, overrides: Record<string, unknown> = {}) {
+  return {
+    id: `I_${number}`,
+    number,
+    url: `https://github.com/acme/api/issues/${number}`,
+    title: `Issue ${number}`,
+    state: "OPEN",
+    stateReason: null,
+    repository: { nameWithOwner: "acme/api" },
+    assignees: { nodes: [{ login: "maya", name: "Maya Chen" }] },
+    issueType: { name: "Feature" },
     ...overrides,
   };
 }
@@ -98,7 +114,9 @@ describe("syncIssues", () => {
         state: "Closed as not planned",
         stateCategory: "Closed",
         stateDone: true,
-        selectable: false,
+        depth: 0,
+        selectable: true,
+        childCount: 0,
       }),
     ]);
   });
@@ -151,6 +169,175 @@ describe("syncIssues", () => {
     });
     expect(requests[0]!.query).toBeUndefined();
     expect(Object.keys(requests[0]!.headers).sort()).toEqual(["accept", "content-type", "user-agent"]);
+  });
+
+  it("types each issue with its issue type, or Issue when the repository has none", async () => {
+    const calls = stubGitHub(() =>
+      searchResult([issue(1, { issueType: { name: "Bug" } }), issue(2, { issueType: null })]),
+    );
+
+    const result = await syncIssues(config, connection, []);
+
+    expect(calls[0]?.query).toContain("issueType { name }");
+    expect(result.items.map((item) => [item.externalId, item.workItemType])).toEqual([
+      ["acme/api#1", "Bug"],
+      ["acme/api#2", "Issue"],
+    ]);
+  });
+
+  it("names the first assignee as the owner, by display name or else login", async () => {
+    stubGitHub(() =>
+      searchResult([
+        issue(1, { assignees: { nodes: [{ login: "mona", name: "Mona Lisa" }, { login: "hubot", name: "Hubot" }] } }),
+        issue(2, { assignees: { nodes: [{ login: "hubot", name: " " }] } }),
+        issue(3, { assignees: { nodes: [] } }),
+      ]),
+    );
+
+    const result = await syncIssues(config, connection, []);
+
+    expect(result.items.map((item) => [item.externalId, item.assignedTo])).toEqual([
+      ["acme/api#1", "Mona Lisa"],
+      ["acme/api#2", "hubot"],
+      ["acme/api#3", undefined],
+    ]);
+  });
+
+  it("links each issue to its parent, which comes as a context item unless it is a candidate", async () => {
+    stubGitHub(() =>
+      searchResult([
+        issue(5, { parent: related(4, { parent: { url: "https://github.com/acme/api/issues/2" } }) }),
+        issue(6, { parent: related(4, { parent: { url: "https://github.com/acme/api/issues/2" } }) }),
+        issue(7, { parent: related(5) }),
+        issue(8, { parent: null }),
+      ]),
+    );
+
+    const result = await syncIssues(config, connection, []);
+
+    expect(result.items.map((item) => [item.externalId, item.parentSourceId, item.depth])).toEqual([
+      ["acme/api#5", "https://github.com/acme/api/issues/4", 0],
+      ["acme/api#6", "https://github.com/acme/api/issues/4", 0],
+      ["acme/api#7", "https://github.com/acme/api/issues/5", 0],
+      ["acme/api#8", undefined, 0],
+    ]);
+    expect(result.contextItems).toEqual([
+      {
+        sourceId: "https://github.com/acme/api/issues/4",
+        externalId: "acme/api#4",
+        sourceUrl: "https://github.com/acme/api/issues/4",
+        title: "Issue 4",
+        workItemType: "Feature",
+        state: "Open",
+        stateDone: false,
+        assignedTo: "Maya Chen",
+        parentSourceId: "https://github.com/acme/api/issues/2",
+      },
+    ]);
+  });
+
+  it("sends every sub-issue of an issue, closed ones included, that is not a candidate itself", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("search(")) {
+        return searchResult([
+          issue(10, { subIssuesSummary: { total: 3 } }),
+          issue(13, { parent: related(10), subIssuesSummary: { total: 0 } }),
+        ]);
+      }
+      return {
+        nodes: [
+          {
+            id: "I_10",
+            subIssues: {
+              nodes: [
+                related(11, { issueType: null, assignees: { nodes: [] } }),
+                related(12, { state: "CLOSED", stateReason: "COMPLETED" }),
+                related(13),
+              ],
+            },
+          },
+        ],
+      };
+    });
+
+    const result = await syncIssues(config, connection, []);
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.variables).toEqual({ ids: ["I_10"] });
+    expect(calls[1]?.query).toContain("subIssues(first: 100)");
+    expect(result.contextItems).toEqual([
+      {
+        sourceId: "https://github.com/acme/api/issues/11",
+        externalId: "acme/api#11",
+        sourceUrl: "https://github.com/acme/api/issues/11",
+        title: "Issue 11",
+        workItemType: "Issue",
+        state: "Open",
+        stateDone: false,
+        parentSourceId: "https://github.com/acme/api/issues/10",
+      },
+      expect.objectContaining({
+        sourceId: "https://github.com/acme/api/issues/12",
+        state: "Closed",
+        stateDone: true,
+        assignedTo: "Maya Chen",
+        parentSourceId: "https://github.com/acme/api/issues/10",
+      }),
+    ]);
+  });
+
+  it("syncs flat on a server without issue types or sub-issues, and finds out once per connection", async () => {
+    const enterprise = buildGitHubConfig(pluginConnection({}, { id: "enterprise-3-14" }));
+    const calls = stubGitHub((call) => {
+      const missing = ["issueType", "parent", "subIssuesSummary"].filter((field) => call.query.includes(`${field} {`));
+      if (missing.length) {
+        return new PartialAnswer(
+          null,
+          missing.map((field) => ({ message: `Field '${field}' doesn't exist on type 'Issue'` })),
+        );
+      }
+      if (call.query.includes("search(")) return searchResult([issue(1)]);
+      return { i0: { issue: issue(3, { state: "CLOSED", stateReason: "COMPLETED" }) } };
+    });
+    const tracked = [{ localWorkItemId: "w3", sourceId: "https://github.com/acme/api/issues/3" }];
+
+    const first = await syncIssues(enterprise, connection, tracked);
+    const second = await syncIssues(enterprise, connection, tracked);
+
+    for (const result of [first, second]) {
+      expect(result.items.map((item) => [item.externalId, item.workItemType, item.parentSourceId])).toEqual([
+        ["acme/api#1", "Issue", undefined],
+        ["acme/api#3", "Issue", undefined],
+      ]);
+      expect(result.contextItems).toEqual([]);
+    }
+    expect(calls).toHaveLength(5);
+    expect(calls.slice(3).every((call) => !call.query.includes("issueType"))).toBe(true);
+  });
+
+  it("keeps issue types on a server that has them without sub-issues", async () => {
+    const enterprise = buildGitHubConfig(pluginConnection({}, { id: "enterprise-3-16" }));
+    const calls = stubGitHub((call) => {
+      const missing = ["parent", "subIssuesSummary"].filter((field) => call.query.includes(`${field} {`));
+      if (missing.length) {
+        return new PartialAnswer(
+          null,
+          missing.map((field) => ({ message: `Field '${field}' doesn't exist on type 'Issue'` })),
+        );
+      }
+      return searchResult([issue(1, { issueType: { name: "Task" } })]);
+    });
+
+    const result = await syncIssues(enterprise, connection, []);
+
+    expect(result.items.map((item) => item.workItemType)).toEqual(["Task"]);
+    expect(calls.at(-1)?.query).toContain("issueType { name }");
+  });
+
+  it("still fails the sync on any other GraphQL error", async () => {
+    stubGitHub(() => new Error("Something went wrong while executing your query."));
+
+    await expect(syncIssues(config, connection, [])).rejects.toThrow(/Something went wrong/);
   });
 
   it("refuses a search over GitHub's result limit", async () => {

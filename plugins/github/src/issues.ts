@@ -1,5 +1,6 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type {
+  ConnectorContextItem,
   ConnectorImportCandidateInput,
   ConnectorPluginConnection,
   ConnectorPluginSyncResult,
@@ -37,24 +38,103 @@ interface GitHubIssue {
   state: "OPEN" | "CLOSED";
   stateReason: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | "DUPLICATE" | null;
   repository: { nameWithOwner: string };
-  assignees: { nodes: { login: string }[] };
+  assignees: { nodes: { login: string; name?: string | null }[] };
   labels?: { nodes: { name: string; color: string }[] };
+  /** Null when the repository has no issue types. */
+  issueType?: { name: string } | null;
+  parent?: RelatedIssue | null;
+  /** How many sub-issues it has, closed ones included. */
+  subIssuesSummary?: { total: number } | null;
+}
+
+/** A parent or sub-issue of a synced issue: what a context item needs. */
+interface RelatedIssue
+  extends Pick<
+    GitHubIssue,
+    "number" | "url" | "title" | "state" | "stateReason" | "repository" | "assignees" | "issueType"
+  > {
+  /** Only read on a parent. */
+  parent?: { url: string } | null;
 }
 
 const ISSUE_FIELDS = `
   id number url title body state stateReason
   repository { nameWithOwner }
-  assignees(first: 10) { nodes { login } }
+  assignees(first: 1) { nodes { login name } }
   labels(first: 100) { nodes { name color } }
 `;
 
-const SEARCH_QUERY = `query($q: String!, $after: String) {
+const RELATED_FIELDS = `
+  number url title state stateReason
+  repository { nameWithOwner }
+  assignees(first: 1) { nodes { login name } }
+`;
+
+/**
+ * What the connection's GitHub knows of issues. GitHub Enterprise Server
+ * gained issue types and sub-issues in later versions; a server without
+ * them syncs flat, with every issue typed "Issue".
+ */
+interface IssueFeatures {
+  types: boolean;
+  subIssues: boolean;
+}
+
+/** What each connection's server turned out to lack, found out on its first sync. */
+const featuresByConnection = new Map<string, IssueFeatures>();
+
+/**
+ * An issue as a sync reads it: with its type, its parent and how many
+ * sub-issues it has, where the server has them.
+ */
+function syncFields(features: IssueFeatures) {
+  return `${ISSUE_FIELDS}
+  ${features.types ? "issueType { name }" : ""}
+  ${features.subIssues ? `parent { ${relatedFields(features)} parent { url } } subIssuesSummary { total }` : ""}
+`;
+}
+
+function relatedFields(features: IssueFeatures) {
+  return `${RELATED_FIELDS} ${features.types ? "issueType { name }" : ""}`;
+}
+
+function searchQuery(features: IssueFeatures) {
+  return `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on Issue { ${ISSUE_FIELDS} } }
+    nodes { ... on Issue { ${syncFields(features)} } }
   }
 }`;
+}
+
+/**
+ * The features a GraphQL error says the server lacks, or null when the
+ * error is about something else.
+ */
+function featuresWithout(features: IssueFeatures, error: unknown): IssueFeatures | null {
+  const message = error instanceof Error ? error.message : "";
+  const missing = new Set(
+    [...message.matchAll(/Field '(\w+)' doesn't exist on type 'Issue'/g)].map((match) => match[1]),
+  );
+  const next = {
+    types: features.types && !missing.has("issueType"),
+    subIssues:
+      features.subIssues && !["parent", "subIssues", "subIssuesSummary"].some((field) => missing.has(field)),
+  };
+  return next.types === features.types && next.subIssues === features.subIssues ? null : next;
+}
+
+/**
+ * The sub-issues of the issues that have some, read apart so a sync without
+ * them pays nothing. GitHub allows 100 sub-issues per issue, so one page
+ * holds them all.
+ */
+function subIssuesQuery(features: IssueFeatures) {
+  return `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Issue { id subIssues(first: 100) { nodes { ${relatedFields(features)} } } } }
+}`;
+}
 
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { ${ISSUE_FIELDS} } }
@@ -87,13 +167,25 @@ export function parseIssueUrl(config: GitHubConfig, sourceId: string): IssueRef 
   return { repository: `${match[1]}/${match[2]}`, number: Number(match[3]) };
 }
 
-function stateOf(issue: GitHubIssue) {
+function stateOf(issue: Pick<GitHubIssue, "state" | "stateReason">) {
   if (issue.state === "OPEN") return { state: OPEN, stateCategory: "Open", stateDone: false };
   return {
     state: issue.stateReason === "NOT_PLANNED" ? CLOSED_NOT_PLANNED : CLOSED,
     stateCategory: "Closed",
     stateDone: true,
   };
+}
+
+/** The issue's type, or "Issue" when its repository has none. */
+function typeOf(issue: Pick<GitHubIssue, "issueType">) {
+  return clamp(issue.issueType?.name ?? "", 120) || "Issue";
+}
+
+/** The first assignee's display name, or their login when they have none. */
+function ownerOf(issue: Pick<GitHubIssue, "assignees">) {
+  const first = issue.assignees.nodes[0];
+  if (!first) return undefined;
+  return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
 
 function clamp(value: string, max: number) {
@@ -107,7 +199,7 @@ export function toCandidate(
 ): ConnectorImportCandidateInput {
   const repository = issue.repository.nameWithOwner;
   const note = clamp(issue.body ?? "", MAX_NOTE_LENGTH);
-  const assignees = issue.assignees.nodes.map((assignee) => assignee.login).join(", ");
+  const owner = ownerOf(issue);
   const { state, stateCategory, stateDone } = stateOf(issue);
   return {
     source: "github",
@@ -121,30 +213,107 @@ export function toCandidate(
     ...(note ? { note } : {}),
     description: describeIssueBody(issue.body),
     projectName: clamp(repository, 120),
-    workItemType: "Issue",
+    workItemType: typeOf(issue),
     state,
     stateCategory,
     stateDone,
-    ...(assignees ? { assignedTo: clamp(assignees, 240) } : {}),
+    ...(owner ? { assignedTo: owner } : {}),
+    ...(issue.parent ? { parentSourceId: issue.parent.url } : {}),
     labels: toLabels(issue.labels?.nodes ?? []),
+    // Flat values for an Ajour that still reads them. A closed issue stays
+    // selectable: Ajour archives done items and never stages them, and one
+    // with source items reads a not-selectable candidate as a context item.
     depth: 0,
-    selectable: !stateDone,
+    selectable: true,
     selected: !stateDone,
     childCount: 0,
   };
 }
 
-async function searchAssignedIssues(client: GitHubClient) {
+function toContextItem(issue: RelatedIssue, parentSourceId?: string): ConnectorContextItem {
+  const { state, stateDone } = stateOf(issue);
+  const owner = ownerOf(issue);
+  const parent = parentSourceId ?? issue.parent?.url;
+  return {
+    sourceId: issue.url,
+    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, 120),
+    sourceUrl: issue.url,
+    title: clamp(issue.title, 240) || `#${issue.number}`,
+    workItemType: typeOf(issue),
+    state,
+    stateDone,
+    ...(owner ? { assignedTo: owner } : {}),
+    ...(parent ? { parentSourceId: parent } : {}),
+  };
+}
+
+/** The sub-issues of each issue that has some, by issue id. */
+async function fetchSubIssues(client: GitHubClient, issues: GitHubIssue[], features: IssueFeatures) {
+  const ids = issues.filter((issue) => (issue.subIssuesSummary?.total ?? 0) > 0).map((issue) => issue.id);
+  const subIssues = new Map<string, RelatedIssue[]>();
+  for (let start = 0; start < ids.length; start += TRACKED_BATCH_SIZE) {
+    const data = await client.query<{
+      nodes: ({ id: string; subIssues: { nodes: (RelatedIssue | null)[] } } | null)[];
+    }>(subIssuesQuery(features), { ids: ids.slice(start, start + TRACKED_BATCH_SIZE) });
+    for (const node of data.nodes) {
+      // A sub-issue the token cannot see comes back as null.
+      if (node?.subIssues) subIssues.set(node.id, node.subIssues.nodes.filter((child) => child !== null));
+    }
+  }
+  return subIssues;
+}
+
+/** Each candidate's parent and sub-issues that are not candidates themselves, once each. */
+function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIssue[]>) {
+  const seen = new Set(issues.map((issue) => issue.url));
+  const items: ConnectorContextItem[] = [];
+  const add = (item: ConnectorContextItem) => {
+    if (seen.has(item.sourceId)) return;
+    seen.add(item.sourceId);
+    items.push(item);
+  };
+  for (const issue of issues) {
+    if (issue.parent) add(toContextItem(issue.parent));
+    for (const child of subIssues.get(issue.id) ?? []) add(toContextItem(child, issue.url));
+  }
+  return items;
+}
+
+interface SearchPage {
+  search: {
+    issueCount: number;
+    pageInfo: PageInfo;
+    nodes: (GitHubIssue | Record<string, never>)[];
+  };
+}
+
+/**
+ * A search page, asking for the fields the connection's server has. The
+ * first sync finds out which ones it lacks from GraphQL's refusal, and
+ * remembers it for the connection.
+ */
+async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
+  for (;;) {
+    const features = featuresByConnection.get(connectionId) ?? { types: true, subIssues: true };
+    try {
+      const page = await client.query<SearchPage>(searchQuery(features), {
+        q: "is:issue is:open assignee:@me archived:false",
+        after,
+      });
+      return { page, features };
+    } catch (error) {
+      const fewer = featuresWithout(features, error);
+      if (!fewer) throw error;
+      featuresByConnection.set(connectionId, fewer);
+    }
+  }
+}
+
+async function searchAssignedIssues(client: GitHubClient, connectionId: string) {
   const issues: GitHubIssue[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
-    const data: {
-      search: {
-        issueCount: number;
-        pageInfo: PageInfo;
-        nodes: (GitHubIssue | Record<string, never>)[];
-      };
-    } = await client.query(SEARCH_QUERY, { q: "is:issue is:open assignee:@me archived:false", after });
+    const { page: data, features } = await searchPage(client, connectionId, after);
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
@@ -152,12 +321,12 @@ async function searchAssignedIssues(client: GitHubClient) {
     }
     issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
-    if (!after) return issues;
+    if (!after) return { issues, features };
   }
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
 
-async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
+async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: IssueFeatures) {
   const issues: GitHubIssue[] = [];
   for (let start = 0; start < refs.length; start += TRACKED_BATCH_SIZE) {
     const batch = refs.slice(start, start + TRACKED_BATCH_SIZE);
@@ -169,7 +338,7 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
       variables[`r${index}`] = name;
       variables[`n${index}`] = ref.number;
       declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
-      return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${ISSUE_FIELDS} } }`;
+      return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${syncFields(features)} } }`;
     });
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
@@ -178,7 +347,7 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
       // A repository the token can no longer see fails the whole batch.
       // Retry one at a time so the others still report.
       if (batch.length > 1) {
-        for (const ref of batch) issues.push(...(await fetchIssues(client, [ref])));
+        for (const ref of batch) issues.push(...(await fetchIssues(client, [ref], features)));
       }
       continue;
     }
@@ -200,7 +369,8 @@ export async function syncIssues(
   workItems: ConnectorSyncWorkItem[],
 ): Promise<ConnectorPluginSyncResult> {
   const client = new GitHubClient(config.connectionId);
-  const assigned = (await searchAssignedIssues(client)).filter((issue) =>
+  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
+  const assigned = issues.filter((issue) =>
     repositoryInScope(config, issue.repository.nameWithOwner),
   );
   const found = new Set(assigned.map((issue) => issue.url));
@@ -208,10 +378,12 @@ export async function syncIssues(
     const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
     return ref ? [ref] : [];
   });
-  const closed = (await fetchIssues(client, missing)).filter((issue) => issue.state === "CLOSED");
+  const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
 
+  const candidates = [...assigned, ...closed];
   return {
-    items: [...assigned, ...closed].map((issue) => toCandidate(connection, issue)),
+    items: candidates.map((issue) => toCandidate(connection, issue)),
+    contextItems: contextItemsOf(candidates, await fetchSubIssues(client, candidates, features)),
     workItemUpdates: [],
   };
 }

@@ -217,6 +217,27 @@ The plugin also declares Ajour's connector capability, with settle:
   `writeSettle` closes or reopens the issue. A priority alone writes nothing:
   GitHub issues have no priority.
 
+### Types, parents and sub-issues
+
+Each synced issue comes with its issue type, or "Issue" when its repository
+has none, and a link to its parent issue (les-cabochons/ajour#366). Its
+parent and all its sub-issues, closed ones included, come as `contextItems`
+when they aren't synced issues themselves, so Ajour shows them as items that
+open on GitHub. GitHub allows 100 sub-issues per issue, so one page holds
+them all. A second query reads them, only for the issues that have some.
+
+The owner, `assignedTo`, is the first assignee's display name, or their login
+when they have no name.
+
+Issues stay flat for an Ajour that reads the older fields: `depth` 0,
+`selectable` true, closed issues included, and `childCount` 0. An Ajour
+without source items ignores `contextItems`.
+
+On a GitHub Enterprise Server without issue types or sub-issues, GraphQL
+refuses the fields on the first sync. The plugin then syncs as before, flat
+and typed "Issue", and remembers it for the connection until the plugin
+restarts.
+
 ### Labels
 
 The manifest declares `labels`, so each issue comes with its labels, the

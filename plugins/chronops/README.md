@@ -194,7 +194,9 @@ entry.
 - **Continue**, a saved entry Ajour runs again, deletes the saved entry,
   which frees its client reference, then starts the timer with it from
   `countingSince`, as a start does. ChronOps never runs a finished entry
-  again.
+  again. When Ajour sends no note, the plugin first reads the description
+  the saved entry holds from the window's listing, and the timer starts with
+  it, so the delete never loses it.
 - **Discard** deletes the running entry.
 
 A start whose answer was lost leaves a timer under the key. When Ajour saved

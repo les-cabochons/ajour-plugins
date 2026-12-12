@@ -304,6 +304,39 @@ describe("syncTimeEntries syncs the note as the description", () => {
     expect(fake.entries().map((stored) => stored.description).sort()).toEqual(["Private words", "Timer words"]);
     expect(result.results).toMatchObject([{ entry: { note: "Private words" } }, { entry: { note: "Timer words" } }]);
   });
+
+  it("keeps the description through a Continue when Ajour sends no note, as before the round that would read it", async () => {
+    // Continue deletes the saved entry and starts a timer in its place, so the
+    // timer must carry the description the deleted entry held.
+    const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+    const { ajour, fake } = await withFake({ entries: [saved] });
+    const countingSince = "2026-11-12T17:30:00.000Z";
+    const change = upsert("key-1", values({ localDate: "2026-11-12", minutes: 30, running: true, countingSince }), {
+      remoteId: saved.id,
+      agreed: values({ localDate: "2026-11-12", minutes: 30 }),
+    });
+    const result = await syncTimeEntries(connection, request([change]));
+
+    expect(ajour.requests.find((sent) => sent.path === "/integration/entries/timer/start")?.body).toMatchObject({
+      description: "Written in ChronOps",
+    });
+    expect(fake.entries()).toMatchObject([{ endedAt: null, clientRef: "key-1", description: "Written in ChronOps" }]);
+    expect(result.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Written in ChronOps" } });
+  });
+
+  it("sends Ajour's note, and looks nothing up, on a Continue that carries one", async () => {
+    const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+    const { ajour, fake } = await withFake({ entries: [saved] });
+    const countingSince = "2026-11-12T17:30:00.000Z";
+    const change = upsert("key-1", values({ localDate: "2026-11-12", minutes: 30, running: true, countingSince, note: "" }), {
+      remoteId: saved.id,
+      agreed: values({ localDate: "2026-11-12", minutes: 30, note: "" }),
+    });
+    await syncTimeEntries(connection, request([change]));
+
+    expect(ajour.requests.map((sent) => sent.method)).toEqual(["DELETE", "POST", "PATCH", "GET"]);
+    expect(fake.entries()).toMatchObject([{ endedAt: null, description: "" }]);
+  });
 });
 
 describe("syncTimeEntries edits", () => {
@@ -652,8 +685,10 @@ describe("syncTimeEntries runs the ChronOps timer", () => {
 
     const [stored] = fake.entries();
     expect(ajour.requests.map((sent) => [sent.method, sent.path, sent.body])).toEqual([
+      // Ajour sends no note, so the timer keeps the description the saved entry held.
+      ["GET", "/integration/entries", undefined],
       ["DELETE", `/integration/entries/${saved.id}`, undefined],
-      ["POST", startPath, { workdayProject: "ACME-SUP", task: "Billet #101 - Login", clientRef: "key-1" }],
+      ["POST", startPath, { workdayProject: "ACME-SUP", task: "Billet #101 - Login", description: "Private words", clientRef: "key-1" }],
       ["PATCH", `/integration/entries/${stored!.id}`, { startedAt: countingSince }],
       ["GET", "/integration/entries", undefined],
     ]);

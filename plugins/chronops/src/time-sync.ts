@@ -46,8 +46,10 @@ const AJOUR_SOURCE = "ajour";
  * The pace of a round's requests. The Forwarder allows 10 a second with a
  * burst of 20 per address. A round holds at most 20 changes of up to four
  * requests each, such as an edit answered 404, the POST that finds a timer
- * under the key, its stop and a PATCH, then the listing. A delete's lookup
- * listing comes with a change of at most three requests. Half the burst, then 8 a second,
+ * under the key, its stop and a PATCH, then the listing. The lookup listing,
+ * read at most once a round for a delete or for a Continue that keeps a
+ * description, comes with a change of at most three requests, such as a
+ * Continue's DELETE, timer start and PATCH. Half the burst, then 8 a second,
  * leaves room for a project sync and other tools behind the same address.
  * The longest round, 81 requests, then takes about 9 seconds, inside
  * Ajour's 30-second operation timeout.
@@ -127,7 +129,11 @@ interface Round {
   pace: () => Promise<void>;
   /** Set once ChronOps did not answer at all. The round's other changes then fail without a request. */
   unreachable: boolean;
-  /** The window's entries, read once, to find an entry by its client reference for a delete that has no remote id. */
+  /**
+   * The window's entries, read once, to find an entry by its client
+   * reference for a delete that has no remote id, or the description a
+   * Continue keeps.
+   */
   lookup?: ChronopsTimeEntry[];
   counts: Counts;
 }
@@ -143,9 +149,13 @@ const entryPath = (id: string) => `${ENTRIES}/${encodeURIComponent(id)}`;
 
 /**
  * The description a create or a timer start sends: the note, when Ajour
- * sends one. Without it, ChronOps leaves the description empty.
+ * sends one, else `kept`, the description a Continue carries over. Without
+ * either, ChronOps leaves the description empty.
  */
-const described = (values: TimeSyncEntryValues) => (values.note === undefined ? {} : { description: values.note });
+function described(values: TimeSyncEntryValues, kept?: string) {
+  const description = values.note ?? kept;
+  return description === undefined ? {} : { description };
+}
 
 /** Whether a text fits one of Ajour's bounds, as Ajour checks it: trimmed, 1 to `max` characters. */
 function fits(text: string, max: number) {
@@ -354,7 +364,7 @@ async function bringTo(round: Round, change: Upsert, stored: ChronopsTimeEntry) 
  * Ajour's values while it runs. One stopped since is answered as is: the
  * round's listing shows what stopped it.
  */
-async function start(round: Round, change: Upsert): Promise<TimeSyncChangeResult> {
+async function start(round: Round, change: Upsert, kept?: string): Promise<TimeSyncChangeResult> {
   const { values } = change;
   const began = countBegan(values);
   const response = await send(round, {
@@ -363,7 +373,7 @@ async function start(round: Round, change: Upsert): Promise<TimeSyncChangeResult
     json: {
       workdayProject: values.projectRemoteId,
       task: values.taskName,
-      ...described(values),
+      ...described(values, kept),
       clientRef: change.syncKey,
       ...(withinReach(began) ? { startedAt: iso(began) } : {}),
     },
@@ -420,12 +430,16 @@ async function stop(
  * Continue: Ajour runs a saved entry again. ChronOps never runs a finished
  * entry again, and its client reference stays taken until it is deleted.
  * So the finished entry is deleted, which frees the reference, and the
- * timer starts with it. A 404 means a retry already deleted it.
+ * timer starts with it. A 404 means a retry already deleted it. When
+ * Ajour sends no note, ChronOps keeps its description, so the timer takes
+ * the one the finished entry held, read from the window's listing before
+ * the delete. Continue counts on today, so the entry is in the window.
  */
 async function resume(round: Round, change: Upsert, remoteId: string) {
+  const kept = change.values.note === undefined ? (await entryWithId(round, remoteId))?.description : undefined;
   const response = await send(round, { method: "DELETE", path: entryPath(remoteId) });
   if (!response.ok && response.status !== 404) return unsuccessful(round, change, response);
-  return start(round, change);
+  return start(round, change, kept);
 }
 
 /**
@@ -488,6 +502,11 @@ async function remove(round: Round, change: Delete) {
 async function ajourEntryWithKey(round: Round, syncKey: string) {
   round.lookup ??= await listWindow(round);
   return round.lookup.find((entry) => entry.source === AJOUR_SOURCE && entry.clientRef === syncKey);
+}
+
+async function entryWithId(round: Round, id: string) {
+  round.lookup ??= await listWindow(round);
+  return round.lookup.find((entry) => entry.id === id);
 }
 
 /**

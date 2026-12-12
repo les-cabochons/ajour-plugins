@@ -89,6 +89,7 @@ const MESSAGES = {
   rateLimited: "ChronOps rate limited Ajour. Ajour tries again.",
   concurrent: "ChronOps was saving this entry from another request. Ajour tries again.",
   notRestored: "The saved entry could not be put back after its delete, so ChronOps lost its description.",
+  stillHeld: "ChronOps still held the saved entry, so the timer did not start. Ajour tries again.",
   tooMany:
     "ChronOps listed 2,000 time entries for these weeks, the most it lists, so some may be missing. Ajour syncs time entries again once there are fewer.",
 } as const;
@@ -456,11 +457,22 @@ async function resume(round: Round, change: Upsert, remoteId: string) {
   const saved = await savedEntry(round, change, remoteId);
   const response = await send(round, { method: "DELETE", path: entryPath(saved?.id ?? remoteId) });
   if (!response.ok && response.status !== 404) return unsuccessful(round, change, response);
-  const started = await startTimer(round, change, saved?.description);
-  if ("id" in started) return started.endedAt === null ? bringTo(round, change, started) : synced(change, remoteEntry(started, round));
   // Only a finished entry that the delete removed goes back, and only when the start failed.
-  if (saved?.endedAt == null || !response.ok) return started;
-  return restore(round, change, saved, started);
+  const removed = response.ok && saved?.endedAt != null ? saved : undefined;
+  let started: ChronopsTimeEntry | Unsynced;
+  try {
+    started = await startTimer(round, change, saved?.description);
+  } catch (error) {
+    // A start the broker never sent started no timer. One that got no answer
+    // may have, and the round sends nothing more, as the README says.
+    if (!(error instanceof ChronopsUnavailable) || error.unreachable || removed === undefined) throw error;
+    return restore(round, change, removed, failed(round, change, MESSAGES.brokerLimit));
+  }
+  if (!("id" in started)) return removed === undefined ? started : restore(round, change, removed, started);
+  if (started.endedAt === null) return bringTo(round, change, started);
+  // The key still holds a finished entry the listing missed. It stays, and
+  // the retry finds it under the key and replaces it.
+  return failed(round, change, MESSAGES.stillHeld);
 }
 
 /**
@@ -479,11 +491,12 @@ async function savedEntry(round: Round, change: Upsert, remoteId: string) {
  * Puts back the saved entry a Continue deleted, when the timer start that
  * should replace it failed: the same client reference, start, minutes,
  * project, task and description. The change keeps the start's answer, so
- * Ajour sends Continue again, and the retry reads the description from the
- * entry put back.
+ * Ajour sends Continue again, and the retry finds the entry put back. When
+ * it can't be put back, the description is lost, unless Ajour sent a note,
+ * which the retry sends again.
  */
 async function restore(round: Round, change: Upsert, saved: ChronopsTimeEntry, started: Unsynced): Promise<TimeSyncChangeResult> {
-  const lost = { ...started, message: cut(`${started.message} ${MESSAGES.notRestored}`) };
+  const lost = change.values.note === undefined ? { ...started, message: cut(`${started.message} ${MESSAGES.notRestored}`) } : started;
   let response: AjourResponse;
   try {
     response = await send(round, {
@@ -508,13 +521,15 @@ async function restore(round: Round, change: Upsert, saved: ChronopsTimeEntry, s
     return started;
   }
   if (response.status !== 200) return lost;
-  // The key already holds an entry, so the start did start the timer and
+  // The key already holds an entry. A timer means the start did start it and
   // only its answer was lost: the Continue happened, with the description
-  // the start sent. It is answered as a start's 200 is.
+  // the start sent, so it is brought to Ajour's values. A finished entry
+  // stays, and the retry replaces it.
+  const held = parseChronopsTimeEntry(await jsonBody(response));
+  if (held.endedAt !== null) return started;
   round.counts[started.status] -= 1;
   round.counts.adopted += 1;
-  const timer = parseChronopsTimeEntry(await jsonBody(response));
-  return timer.endedAt === null ? bringTo(round, change, timer) : synced(change, remoteEntry(timer, round));
+  return bringTo(round, change, held);
 }
 
 /**

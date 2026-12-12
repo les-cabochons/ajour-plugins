@@ -200,23 +200,36 @@ entry.
   with or without a note. When Ajour sends no note, the timer starts with
   the saved entry's description, so the delete never loses it.
 
-  When the start fails after the delete, the plugin puts the saved entry
-  back as it was, with a `POST /integration/entries` of the same client
-  reference, start, minutes, project, task and description, and answers the
-  change as failed. Ajour sends Continue again next round, still with the
-  saved entry's old id, so the plugin finds the entry put back by its client
-  reference and reads the description from it. When that POST answers 200,
-  the start did start the timer and only its answer was lost: the timer
-  already holds the description the start sent, so the Continue is answered
-  synced, after the PATCH a start may need. When putting the entry back
-  fails too, the change's message says ChronOps lost the description: two
-  failures in a row are the edge this leaves. So is a start that gets no
-  answer at all, after which the plugin sends nothing more that round: if
-  the timer started, the retry finds it under the key with its description;
-  if it did not, the description is lost. A Continue that carries Ajour's
-  note puts the entry back too, so ChronOps keeps it between rounds, and
-  the retry finds it by its client reference whether or not the user wrote
-  a note since.
+  When the start itself fails after the delete, such as with HTTP 503, a
+  refusal, or a request Ajour's broker did not send, the plugin puts the
+  saved entry back as it was, with a `POST /integration/entries` of the
+  same client reference, start, minutes, project, task and description, and
+  answers the change with the start's failure. It does so with or without a
+  note, so ChronOps keeps the entry between rounds. Ajour sends Continue
+  again next round, still with the saved entry's old id, so the plugin finds
+  the entry put back by its client reference, whether or not the user wrote
+  a note, changed the task or moved the start since, deletes it and starts
+  the timer. A stop sent instead saves the entry put back with Ajour's
+  values, and a discard deletes it.
+
+  - When the POST that puts the entry back answers 200 with a timer, the
+    start did start it and only its answer was lost: the timer already holds
+    the description the start sent, so the Continue is answered synced,
+    after the PATCH a start may need.
+  - When the start succeeded and only the PATCH after it failed, nothing is
+    put back: the timer runs under the key with its description, and the
+    retry, a stop or a discard finds it there.
+  - When the start, or the POST that puts the entry back, finds a finished
+    entry under the key, one the listing missed or another request wrote,
+    that entry stays, the change fails, and the retry replaces it.
+
+  Without a note, these edges lose the description, and the timer then
+  starts without one: putting the entry back fails too, and the change's
+  message says so; the delete or the start gets no answer at all, after
+  which the plugin sends nothing more that round, and the delete went
+  through or the start did not start the timer; or the start answers 401
+  or 403, which fails the whole round before the entry goes back. With a
+  note nothing is lost, since the retry sends it again.
 - **Discard** deletes the running entry.
 
 A start whose answer was lost leaves a timer under the key. When Ajour saved

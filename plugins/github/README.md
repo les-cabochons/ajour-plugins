@@ -297,19 +297,36 @@ in scope as backlog items, whoever has its issues. A spec is in scope when it
 is open, in a repository the connection reads, and it is assigned to you, is
 the spec of an issue assigned to you (the nearest issue up its parents that
 is a spec), or was created by you. A spec an agent creates through Ajour's
-MCP server counts as yours, since the agent writes with your token. The
-plugin walks up the parents of your
-issues, searches `author:@me` for your open issues, narrowed to the specs'
-labels when every rule is a label rule, then reads the sub-issues a level at
-a time, ten parents per query. A sub-issue in a repository the connection
-leaves out stays out with its own sub-issues, and the spec's own parent comes
-as context, never as a backlog item. A closed issue of a tree comes only when
-Ajour already tracks it, so Ajour archives it as done. Past 2,000 issues in
-the trees, or a result too large for Ajour, the sync fails rather than send
-part of a tree, which Ajour would read as issues that left it. Past 1,000
-open issues you created, the oldest are left out of the search. A
-changed-since check reads no tree: the trees refresh at the next full sync,
-and a check never removes one.
+MCP server counts as yours, since the agent writes with your token.
+
+The plugin walks up the parents of your issues, then searches `author:@me`
+for your open issues: narrowed to the specs' labels when every rule is a
+label rule, or to their types (`type:`) when every rule is a type rule, and
+to the repositories (`repo:`) and owners (`user:`, which GitHub reads for
+an organization too) in "Only these organizations or repositories". A list
+of more than 20 splits over several searches: GitHub.com takes far longer
+searches, but Enterprise Server documents tighter limits on a search's
+length. "Never these" applies to the results. It then reads the sub-issues a
+level at a time, about a hundred sub-issues per query. A sub-issue in a
+repository the connection leaves out stays out with its own sub-issues, and
+the spec's own parent comes as context, never as a backlog item. A closed
+issue of a tree comes only when Ajour already tracks it, so Ajour archives
+it as done.
+
+Every tree comes whole or the sync fails, since Ajour reads an issue missing
+from a full sync as one that left its tree, and archives it. So the sync
+fails, and applies nothing, when a read of a parent or of one of your specs
+fails for any reason but the token not seeing the issue; when the trees hold
+more than 2,000 issues to return (open, or closed and tracked); when they
+hold more than 10,000 issues read, closed ones included; when the result is
+too large for Ajour; or when more than 1,000 open issues you created match a
+search, GitHub search's limit. After a failed full sync Ajour's last full
+sync time stays where it was, so every sync that comes due is a full sync
+again, and the changed-since checks stop: until the trees fit, or you turn
+the process profile off, the connection does not sync at all.
+
+A changed-since check reads no tree: the trees refresh at the next full
+sync, and a check never removes one.
 
 ### Activity
 

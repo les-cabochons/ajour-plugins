@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { syncIssues } from "../src/issues.ts";
-import { pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
+import { PartialAnswer, StatusAnswer, pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
 
 /*
  * Spec trees (les-cabochons/ajour#1076, Ajour's ADR 0036): with a process
@@ -28,10 +28,21 @@ interface FakeIssue {
 
 const urlOf = (issue: FakeIssue) => `https://github.com/${issue.repository ?? "acme/api"}/issues/${issue.number}`;
 
-/** Answers the sync's GraphQL queries from `issues`, as GitHub would. */
-function gitHubWith(issues: FakeIssue[]) {
+/**
+ * Answers the sync's GraphQL queries from `issues`, as GitHub would, search
+ * qualifiers included. `answer` may answer a query in its place, given
+ * GitHub's own answer, to make it fail; `body` is every issue's body.
+ */
+function gitHubWith(
+  issues: FakeIssue[],
+  { answer, body = "" }: { answer?: (call: GraphQLCall, answered: () => unknown) => unknown; body?: string } = {},
+) {
   const byNumber = new Map(issues.map((issue) => [issue.number, issue]));
-  const childrenOf = (issue: FakeIssue) => issues.filter((child) => child.parent === issue.number);
+  const children = new Map<number, FakeIssue[]>();
+  for (const issue of issues) {
+    if (issue.parent !== undefined) children.set(issue.parent, [...(children.get(issue.parent) ?? []), issue]);
+  }
+  const childrenOf = (issue: FakeIssue) => children.get(issue.number) ?? [];
   const related = (issue: FakeIssue) => ({
     number: issue.number,
     url: urlOf(issue),
@@ -46,7 +57,7 @@ function gitHubWith(issues: FakeIssue[]) {
   const full = (issue: FakeIssue) => ({
     ...related(issue),
     id: `I_${issue.number}`,
-    body: "",
+    body,
     labels: { nodes: (issue.labels ?? []).map((name) => ({ name, color: "ededed" })) },
     parent: issue.parent ? related(byNumber.get(issue.parent)!) : null,
     subIssuesSummary: { total: childrenOf(issue).length },
@@ -54,16 +65,27 @@ function gitHubWith(issues: FakeIssue[]) {
   const search = (found: FakeIssue[]) => ({
     search: { issueCount: found.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: found.map(full) },
   });
-  return stubGitHub((call: GraphQLCall) => {
+  const respond = (call: GraphQLCall) => {
     if (call.query.includes("search(")) {
       const q = String(call.variables.q);
       const open = issues.filter((issue) => (issue.state ?? "OPEN") === "OPEN");
       if (q.includes("assignee:@me")) return search(open.filter((issue) => issue.assignee === "me"));
       if (q.includes("author:@me")) {
         const labels = /label:(\S+)/.exec(q)?.[1]?.split(",").map((name) => JSON.parse(name) as string);
+        const types = [...q.matchAll(/type:("[^"]*")/g)].map((match) => JSON.parse(match[1]!) as string);
+        const repos = [...q.matchAll(/repo:(\S+)/g)].map((match) => match[1]!);
+        const owners = [...q.matchAll(/user:(\S+)/g)].map((match) => match[1]!);
+        const inScope = (repository: string) =>
+          (repos.length === 0 && owners.length === 0) ||
+          repos.includes(repository) ||
+          owners.includes(repository.split("/")[0]!);
         return search(
           open.filter(
-            (issue) => issue.author === "me" && (!labels || issue.labels?.some((label) => labels.includes(label))),
+            (issue) =>
+              issue.author === "me" &&
+              inScope(issue.repository ?? "acme/api") &&
+              (!labels || issue.labels?.some((label) => labels.includes(label))) &&
+              (types.length === 0 || types.includes(issue.type ?? "")),
           ),
         );
       }
@@ -89,7 +111,8 @@ function gitHubWith(issues: FakeIssue[]) {
       data[`i${index}`] = { issue: issue ? full(issue) : null };
     }
     return data;
-  }).calls;
+  };
+  return stubGitHub((call: GraphQLCall) => answer?.(call, () => respond(call)) ?? respond(call)).calls;
 }
 
 const sourceIds = (items: { sourceId: string }[]) => items.map((item) => Number(item.sourceId.split("/").pop()));
@@ -255,6 +278,198 @@ describe("spec trees in a full sync", () => {
 
     await expect(
       syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
-    ).rejects.toThrow("The spec trees hold more than 2,000 issues");
+    ).rejects.toThrow("The spec trees hold more than 2,000 issues to sync");
+  });
+
+  it("counts only the issues it returns against that limit, and reads a level's sub-issues about a hundred at a time", async () => {
+    const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
+    for (let parent = 2; parent <= 31; parent += 1) {
+      issues.push({ number: parent, parent: 1 });
+      for (let child = 0; child < 100; child += 1) {
+        issues.push({ number: parent * 1000 + child, parent, state: "CLOSED" });
+      }
+    }
+    const calls = gitHubWith(issues);
+
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
+
+    expect(result.items).toHaveLength(31);
+    const reads = calls.filter((call) => call.query.includes("subIssues(") && call.query.includes("body"));
+    // The spec's 30 sub-issues, then each of them with its hundred closed ones.
+    expect(reads.map((call) => (call.variables.ids as string[]).length)).toEqual([1, ...Array(30).fill(1)]);
+  });
+
+  it("fails the sync past the issues it reads, closed ones included", async () => {
+    const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
+    for (let parent = 2; parent <= 101; parent += 1) {
+      issues.push({ number: parent, parent: 1, state: "CLOSED" });
+      for (let child = 0; child < 100; child += 1) {
+        issues.push({ number: parent * 1000 + child, parent, state: "CLOSED" });
+      }
+    }
+    gitHubWith(issues);
+
+    await expect(
+      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
+    ).rejects.toThrow("The spec trees hold more than 10,000 issues");
+  });
+
+  it("fails the sync rather than return trees too large for Ajour's result", async () => {
+    const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
+    for (let parent = 2; parent <= 11; parent += 1) {
+      issues.push({ number: parent, parent: 1 });
+      for (let child = 0; child < 90; child += 1) issues.push({ number: parent * 1000 + child, parent });
+    }
+    gitHubWith(issues, { body: "x".repeat(4000) });
+
+    await expect(
+      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
+    ).rejects.toThrow("The spec trees hold more than Ajour can take in one sync");
+  });
+});
+
+describe("reads of spec trees that fail", () => {
+  const unavailable = () => new StatusAnswer(502);
+  const rateLimited = () => new Error("You have exceeded a secondary rate limit.");
+  /** The alias of issue `number` in a batched read, if the call is one that reads it. */
+  const aliasOf = (call: GraphQLCall, number: number) => {
+    const key = Object.keys(call.variables).find((name) => /^n\d+$/.test(name) && call.variables[name] === number);
+    return key ? `i${key.slice(1)}` : undefined;
+  };
+  const isRead = (call: GraphQLCall, number: number) => aliasOf(call, number) !== undefined;
+
+  it.each([
+    ["GitHub is unavailable", unavailable],
+    ["GitHub limits the rate", rateLimited],
+  ])("fails the sync when a parent can't be read because %s, rather than leave its tree out", async (_, failure) => {
+    gitHubWith(
+      [
+        { number: 11, labels: ["wayfinder:map"] },
+        { number: 12, parent: 11, assignee: "me" },
+        { number: 13, parent: 11 },
+      ],
+      { answer: (call) => (isRead(call, 11) ? failure() : undefined) },
+    );
+
+    await expect(
+      syncIssues(config, connection, [], { specTrees: { rules: [{ labels: ["wayfinder:map"] }] } }),
+    ).rejects.toThrow(/status 502|secondary rate limit/);
+  });
+
+  it.each([
+    ["GitHub is unavailable", unavailable],
+    ["GitHub limits the rate", rateLimited],
+  ])("fails the sync when a spec the user created can't be read because %s", async (_, failure) => {
+    gitHubWith(
+      [
+        { number: 30, author: "me" },
+        { number: 31, parent: 30 },
+      ],
+      { answer: (call) => (isRead(call, 30) ? failure() : undefined) },
+    );
+
+    await expect(
+      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
+    ).rejects.toThrow(/status 502|secondary rate limit/);
+  });
+
+  it("skips a parent in a repository the token can't see, and a spec of the user's that is gone", async () => {
+    gitHubWith(
+      [
+        { number: 40, parent: 41, assignee: "me" },
+        { number: 41, repository: "secret/vault" },
+        { number: 30, author: "me" },
+        { number: 31, parent: 30 },
+        { number: 32, author: "me" },
+        { number: 33, parent: 32 },
+      ],
+      {
+        answer: (call, answered) => {
+          const hidden = aliasOf(call, 41);
+          const gone = aliasOf(call, 32);
+          if (!hidden && !gone) return undefined;
+          const data = answered() as Record<string, unknown>;
+          if (hidden) data[hidden] = null;
+          if (gone) data[gone] = { issue: null };
+          return new PartialAnswer(data, [
+            ...(hidden ? [{ type: "NOT_FOUND", path: [hidden], message: "Could not resolve to a Repository." }] : []),
+            ...(gone ? [{ type: "NOT_FOUND", path: [gone, "issue"], message: "Could not resolve to an Issue." }] : []),
+          ]);
+        },
+      },
+    );
+
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
+
+    expect(sourceIds(result.items)).toEqual([40, 30, 31]);
+  });
+});
+
+describe("the search for the user's own specs", () => {
+  const authoredQueries = (calls: GraphQLCall[]) =>
+    calls.flatMap((call) => {
+      const q = String(call.variables.q ?? "");
+      return q.includes("author:@me") ? [q] : [];
+    });
+
+  it("reads every issue the user created when a rule needs the tree's shape, and finds trees by it", async () => {
+    const calls = gitHubWith([
+      { number: 30, author: "me" },
+      { number: 31, parent: 30, assignee: "maya" },
+      { number: 32, author: "me" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
+
+    expect(sourceIds(result.items)).toEqual([30, 31]);
+    expect(authoredQueries(calls)).toEqual(["is:issue is:open author:@me archived:false sort:updated-desc"]);
+  });
+
+  it("keeps to the connection's repositories and owners, and to the specs' types", async () => {
+    const scoped = buildGitHubConfig(pluginConnection({ include: "acme/api, globex" }));
+    const calls = gitHubWith([
+      { number: 30, author: "me", type: "Epic" },
+      { number: 31, parent: 30 },
+      { number: 32, author: "me", type: "Epic", repository: "globex/site" },
+      { number: 33, author: "me", type: "Epic", repository: "initech/tps" },
+      { number: 34, parent: 33 },
+      { number: 35, author: "me", type: "Bug" },
+      { number: 36, parent: 35 },
+    ]);
+
+    const result = await syncIssues(scoped, connection, [], {
+      specTrees: { rules: [{ itemTypes: ["Epic", "User Story"] }] },
+    });
+
+    expect(sourceIds(result.items)).toEqual([30, 32, 31]);
+    expect(authoredQueries(calls)).toEqual([
+      'is:issue is:open author:@me archived:false sort:updated-desc type:"Epic" type:"User Story" repo:acme/api user:globex',
+    ]);
+  });
+
+  it("splits a long list of repositories over several searches", async () => {
+    const include = Array.from({ length: 25 }, (_, index) => `acme/repo-${index}`).join(",");
+    const calls = gitHubWith([]);
+
+    await syncIssues(buildGitHubConfig(pluginConnection({ include })), connection, [], {
+      specTrees: { rules: [{ treeTop: true }] },
+    });
+
+    const queries = authoredQueries(calls);
+    expect(queries).toHaveLength(2);
+    expect(queries.map((q) => q.match(/repo:/g)?.length)).toEqual([20, 5]);
+  });
+
+  it("fails the sync past GitHub search's 1,000 results, as the search for assigned issues does", async () => {
+    gitHubWith([], {
+      answer: (call) =>
+        String(call.variables.q ?? "").includes("author:@me")
+          ? { search: { issueCount: 1001, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } }
+          : undefined,
+    });
+
+    await expect(
+      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
+    ).rejects.toThrow("More than 1,000 open issues you created");
   });
 });

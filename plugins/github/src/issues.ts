@@ -11,7 +11,7 @@ import type {
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
-import { anySpecRule, isSpec, specLabels, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
+import { anySpecRule, isSpec, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -24,14 +24,30 @@ const MAX_CHANGED_PAGES = 100;
 const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
-/** Parents per query when a spec tree is read: each brings up to 100 sub-issues with their labels. */
-const TREE_BATCH_SIZE = 10;
 /**
- * How many issues the spec trees of one sync may hold. Past it the sync
- * fails rather than return part of a tree, which Ajour would read as items
- * that left the tree and archive.
+ * About how many sub-issues one query of a spec tree reads, with their
+ * bodies: parents go together while their sub-issues add up to this, and a
+ * parent with more goes alone. GitHub allows 100 sub-issues per issue.
+ */
+const TREE_BATCH_ISSUES = 100;
+/**
+ * How many issues of the spec trees one sync may return: the open ones and
+ * the closed ones Ajour tracks. Past it the sync fails rather than return
+ * part of a tree, which Ajour would read as items that left the tree and
+ * archive.
  */
 const MAX_TREE_ISSUES = 2000;
+/**
+ * How many issues of the spec trees one sync may read, closed ones
+ * included. Closed sub-issues are read to find their open ones, so specs
+ * whose finished work runs to thousands of issues still sync. Five times
+ * the issues returned keeps the reads to about a hundred queries, well
+ * inside GitHub's hourly rate limit, and a tree past it is not one a person
+ * works through.
+ */
+const MAX_TREE_READS = 10_000;
+/** Scope qualifiers per search for the user's specs; more scopes split over several searches. */
+const SCOPES_PER_SEARCH = 20;
 /** GitHub nests sub-issues 8 levels deep; a walk up to a spec stops past this. */
 const MAX_ANCESTOR_DEPTH = 10;
 const MAX_NOTE_LENGTH = 4000;
@@ -415,18 +431,26 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string) 
 }
 
 /**
- * The issues `refs` name, read with the sync fields. A full sync's lookup of
- * closed tracked issues skips any it can't read. A check's (`strict`) skips
- * only an issue that no longer exists in a repository it still reads (see
- * `deletedIssue`), and any other failure fails it, so the check never counts
- * a part of its list as the whole.
+ * How a read of issues treats one it can't read:
+ * - `any`: a full sync's lookup of closed tracked issues skips it, whatever
+ *   failed.
+ * - `deleted`: a check skips only an issue that no longer exists in a
+ *   repository it still reads (see `deletedIssue`), and any other failure
+ *   fails it, so the check never counts a part of its list as the whole.
+ * - `unseen`: a spec tree's read skips an issue, or a repository, the token
+ *   can't see (null, or NOT_FOUND), and any other failure fails the sync, so
+ *   a tree never drops out because GitHub failed to answer once.
  */
+type SkipUnread = "any" | "deleted" | "unseen";
+
+/** The issues `refs` name, read with the sync fields, skipping what `skip` allows. */
 async function fetchIssues(
   client: GitHubClient,
   refs: IssueRef[],
   features: IssueFeatures,
-  { strict = false }: { strict?: boolean } = {},
+  { skip = "any" }: { skip?: SkipUnread } = {},
 ) {
+  const strict = skip !== "any";
   const issues: GitHubIssue[] = [];
   for (let start = 0; start < refs.length; start += TRACKED_BATCH_SIZE) {
     const batch = refs.slice(start, start + TRACKED_BATCH_SIZE);
@@ -445,7 +469,7 @@ async function fetchIssues(
     try {
       data = strict
         ? await client.queryAllowing<typeof data>(query, variables, (error, answer) =>
-            deletedIssue(error, answer, batch.length),
+            skip === "deleted" ? deletedIssue(error, answer, batch.length) : unseenIssue(error, answer, batch.length),
           )
         : await client.query(query, variables);
     } catch (error) {
@@ -458,7 +482,7 @@ async function fetchIssues(
       continue;
     }
     // A repository that answers null is gone, or the token lost access.
-    if (strict && batch.some((_, index) => !data[`i${index}`]))
+    if (skip === "deleted" && batch.some((_, index) => !data[`i${index}`]))
       throw new Error("GitHub no longer shows a repository of the changed issues.");
     for (const entry of Object.values(data)) {
       if (entry?.issue) issues.push(entry.issue);
@@ -484,6 +508,24 @@ function deletedIssue(
   if (index === undefined || Number(index) >= batchSize) return false;
   const entry = data[alias as string];
   return entry !== null && entry !== undefined && entry.issue === null;
+}
+
+/**
+ * Whether a batched read's error says only that the token can't see one of
+ * its issues: NOT_FOUND on `i<n>` (the repository) or `i<n>.issue`, for an
+ * alias of the batch that answered null there.
+ */
+function unseenIssue(
+  error: GraphQLError,
+  data: Record<string, { issue: GitHubIssue | null } | null>,
+  batchSize: number,
+) {
+  const [alias, field, ...rest] = error.path ?? [];
+  if (error.type !== "NOT_FOUND" || rest.length > 0 || (field !== undefined && field !== "issue")) return false;
+  const index = typeof alias === "string" ? /^i(\d+)$/.exec(alias)?.[1] : undefined;
+  if (index === undefined || Number(index) >= batchSize) return false;
+  const entry = data[alias as string];
+  return field === undefined ? !entry : entry !== null && entry !== undefined && entry.issue === null;
 }
 
 /**
@@ -546,10 +588,10 @@ async function fetchAssignedAndClosed(
 ) {
   const { issues, features } = await searchAssignedIssues(client, config.connectionId);
   const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
-  const trees = specTrees
-    ? await fetchSpecTrees(client, config, assigned, specTrees, features)
-    : { issues: [], subIssues: new Map<string, RelatedIssue[]>() };
   const tracked = new Set(workItems.map((workItem) => workItem.sourceId));
+  const trees = specTrees
+    ? await fetchSpecTrees(client, config, assigned, specTrees, features, tracked)
+    : { issues: [], subIssues: new Map<string, RelatedIssue[]>() };
   const assignedUrls = new Set(assigned.map((issue) => issue.url));
   // A closed issue of a tree comes along only when Ajour tracks it, so Ajour
   // archives it as done; the others stay out, as closed issues do.
@@ -607,6 +649,7 @@ async function fetchSpecTrees(
   assigned: GitHubIssue[],
   scope: SpecTrees,
   features: IssueFeatures,
+  tracked: ReadonlySet<string>,
 ) {
   const subIssues = new Map<string, RelatedIssue[]>();
   if (!features.subIssues || !anySpecRule(scope)) return { issues: [], subIssues };
@@ -625,7 +668,7 @@ async function fetchSpecTrees(
   const walked = new Set<string>();
   for (let depth = 0; frontier.size > 0 && depth < MAX_ANCESTOR_DEPTH; depth += 1) {
     const refs = [...frontier].flatMap((url) => (known.has(url) ? [] : (parseIssueUrl(config, url) ?? [])));
-    for (const issue of await fetchIssues(client, refs, features)) known.set(issue.url, issue);
+    for (const issue of await fetchIssues(client, refs, features, { skip: "unseen" })) known.set(issue.url, issue);
     const next = new Set<string>();
     for (const url of frontier) {
       walked.add(url);
@@ -638,27 +681,30 @@ async function fetchSpecTrees(
   }
 
   // The viewer's own specs, read whole only once they turn out to be specs.
-  const authored = (await searchAuthoredIssues(client, specLabels(scope), features)).filter(
+  const authored = (await searchAuthoredIssues(client, config, scope, features)).filter(
     (issue) =>
       !specs.has(issue.url) &&
       repositoryInScope(config, issue.repository.nameWithOwner) &&
       isSpec(scope, specFacts(issue)),
   );
   const authoredRefs = authored.flatMap((issue) => parseIssueUrl(config, issue.url) ?? []);
-  for (const issue of await fetchIssues(client, authoredRefs, features)) {
+  for (const issue of await fetchIssues(client, authoredRefs, features, { skip: "unseen" })) {
     if (isSpec(scope, specFacts(issue))) addSpec(issue);
   }
 
-  // Down each tree, a level at a time.
+  // Down each tree, a level at a time. Only the open issues and the closed
+  // ones Ajour tracks are returned, so only they count against
+  // MAX_TREE_ISSUES; every issue read counts against MAX_TREE_READS.
   const members = new Map(specs);
+  const returned = (issue: GitHubIssue) => issue.state === "OPEN" || tracked.has(issue.url);
+  let returnedCount = [...specs.values()].filter(returned).length;
   let level = [...specs.values()];
   while (level.length > 0) {
-    const parents = level.filter((issue) => (issue.subIssuesSummary?.total ?? 0) > 0).map((issue) => issue.id);
     const next: GitHubIssue[] = [];
-    for (let start = 0; start < parents.length; start += TREE_BATCH_SIZE) {
+    for (const batch of treeBatches(level)) {
       const data = await client.query<{
         nodes: ({ id: string; subIssues: { nodes: (GitHubIssue | null)[] } } | null)[];
-      }>(treeQuery(features), { ids: parents.slice(start, start + TREE_BATCH_SIZE) });
+      }>(treeQuery(features), { ids: batch });
       for (const node of data.nodes) {
         // A sub-issue the token cannot see comes back as null.
         if (!node?.subIssues) continue;
@@ -667,12 +713,18 @@ async function fetchSpecTrees(
         for (const child of children) {
           if (members.has(child.url) || !repositoryInScope(config, child.repository.nameWithOwner)) continue;
           members.set(child.url, child);
+          if (returned(child)) returnedCount += 1;
           next.push(child);
         }
       }
-      if (members.size > MAX_TREE_ISSUES) {
+      if (returnedCount > MAX_TREE_ISSUES) {
         throw new Error(
-          `The spec trees hold more than ${MAX_TREE_ISSUES.toLocaleString("en-US")} issues, more than Ajour reads in one sync. The sync was not applied.`,
+          `The spec trees hold more than ${MAX_TREE_ISSUES.toLocaleString("en-US")} issues to sync, more than Ajour takes in one sync. The sync was not applied.`,
+        );
+      }
+      if (members.size > MAX_TREE_READS) {
+        throw new Error(
+          `The spec trees hold more than ${MAX_TREE_READS.toLocaleString("en-US")} issues, closed ones included, more than the plugin reads in one sync. The sync was not applied.`,
         );
       }
     }
@@ -681,12 +733,37 @@ async function fetchSpecTrees(
   return { issues: [...members.values()], subIssues };
 }
 
+/**
+ * The ids of a level's issues that have sub-issues, in batches whose
+ * sub-issues add up to about `TREE_BATCH_ISSUES`, so no query reads many
+ * more issues than a search page does.
+ */
+function treeBatches(level: GitHubIssue[]) {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let size = 0;
+  for (const issue of level) {
+    const total = issue.subIssuesSummary?.total ?? 0;
+    if (total === 0) continue;
+    if (batch.length > 0 && size + total > TREE_BATCH_ISSUES) {
+      batches.push(batch);
+      batch = [];
+      size = 0;
+    }
+    batch.push(issue.id);
+    size += total;
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
 const SPEC_SEARCH_PAGE_SIZE = 100;
 
 /** The search for the viewer's specs: only what a spec rule reads, no body. */
 function specSearchQuery(features: IssueFeatures) {
   return `query($q: String!, $after: String) {
   search(type: ISSUE, query: $q, first: ${SPEC_SEARCH_PAGE_SIZE}, after: $after) {
+    issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on Issue { id url state repository { nameWithOwner } labels(first: 100) { nodes { name color } } ${typeField(features)} parent { url } subIssuesSummary { total } } }
   }
@@ -694,28 +771,67 @@ function specSearchQuery(features: IssueFeatures) {
 }
 
 /**
- * The open issues the viewer created, narrowed to the specs' labels when
- * every rule is a label rule, newest change first. Past GitHub search's
- * 1,000 results, the older ones are left out: their trees join again when
- * they change, or when they are assigned to the viewer.
+ * The searches for the viewer's own open issues: narrowed to the specs'
+ * labels when every rule is a label rule, or to their types when every rule
+ * is a type rule, and to the repositories and owners of the connection's
+ * "Only these" list. An owner is searched with `user:`, which GitHub reads
+ * for an organization too. A long list splits over several searches, each
+ * with up to `SCOPES_PER_SEARCH` scopes: GitHub.com takes far more, but
+ * Enterprise Server documents tighter limits on a search's length. "Never
+ * these" is applied to the results, as for assigned issues. Null when no
+ * rule could match an issue the search finds.
  */
-async function searchAuthoredIssues(client: GitHubClient, labels: string[] | undefined, features: IssueFeatures) {
-  if (labels?.length === 0) return [];
-  const q = [
+function authoredSearches(config: GitHubConfig, scope: SpecTrees, features: IssueFeatures) {
+  const labels = specLabels(scope);
+  const types = features.types ? specTypes(scope) : undefined;
+  if (labels?.length === 0 || types?.length === 0) return null;
+  const base = [
     "is:issue is:open author:@me archived:false sort:updated-desc",
     ...(labels ? [`label:${labels.map((label) => JSON.stringify(label)).join(",")}`] : []),
+    ...(types ?? []).map((type) => `type:${JSON.stringify(type)}`),
   ].join(" ");
-  const issues: SpecCandidate[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_SEARCH_RESULTS / SPEC_SEARCH_PAGE_SIZE; page += 1) {
-    const data = await client.query<{
-      search: { pageInfo: PageInfo; nodes: (SpecCandidate | Record<string, never>)[] };
-    }>(specSearchQuery(features), { q, after });
-    issues.push(...data.search.nodes.filter((node): node is SpecCandidate => "id" in node));
-    after = nextCursor(data.search.pageInfo, after);
-    if (!after) return issues;
+  const scopes = config.include.map((entry) =>
+    entry.repository ? `repo:${entry.owner}/${entry.repository}` : `user:${entry.owner}`,
+  );
+  if (scopes.length === 0) return [base];
+  const searches: string[] = [];
+  for (let start = 0; start < scopes.length; start += SCOPES_PER_SEARCH) {
+    searches.push([base, ...scopes.slice(start, start + SCOPES_PER_SEARCH)].join(" "));
   }
-  console.warn("More than 1,000 open issues you created: the spec trees leave out the older ones.");
+  return searches;
+}
+
+/**
+ * The open issues the viewer created that a spec rule could match (see
+ * `authoredSearches`). Past GitHub search's 1,000 results for one search
+ * the sync fails, as the search for assigned issues does: leaving the older
+ * ones out would drop their trees, which Ajour would archive.
+ */
+async function searchAuthoredIssues(
+  client: GitHubClient,
+  config: GitHubConfig,
+  scope: SpecTrees,
+  features: IssueFeatures,
+) {
+  const issues: SpecCandidate[] = [];
+  const tooMany = () =>
+    new Error(
+      'More than 1,000 open issues you created match the specs, GitHub search\'s limit. Narrow the connection with "Only these organizations or repositories", or turn off the process profile. The sync was not applied.',
+    );
+  for (const q of authoredSearches(config, scope, features) ?? []) {
+    let after: string | null = null;
+    let done = false;
+    for (let page = 0; page < MAX_SEARCH_RESULTS / SPEC_SEARCH_PAGE_SIZE && !done; page += 1) {
+      const data = await client.query<{
+        search: { issueCount: number; pageInfo: PageInfo; nodes: (SpecCandidate | Record<string, never>)[] };
+      }>(specSearchQuery(features), { q, after });
+      if (data.search.issueCount > MAX_SEARCH_RESULTS) throw tooMany();
+      issues.push(...data.search.nodes.filter((node): node is SpecCandidate => "id" in node));
+      after = nextCursor(data.search.pageInfo, after);
+      done = !after;
+    }
+    if (!done) throw tooMany();
+  }
   return issues;
 }
 
@@ -730,7 +846,7 @@ async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, si
   const refs = (await listChangedIssues(client, config.connectionId, since)).filter((ref) =>
     repositoryInScope(config, ref.repository),
   );
-  return fetchIssues(client, refs, featuresOf(config.connectionId), { strict: true });
+  return fetchIssues(client, refs, featuresOf(config.connectionId), { skip: "deleted" });
 }
 
 /** An issue as GitHub's REST API lists it, trimmed to what a check reads. */

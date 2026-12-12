@@ -296,6 +296,31 @@ describe("Azure DevOps item activity", () => {
     ]);
   });
 
+  it("leaves the author out when an update doesn't name one", async () => {
+    const { revisedBy: _dropped, ...anonymous } = update(
+      2,
+      ana,
+      "2026-12-02T09:00:00Z",
+      { "System.State": { oldValue: "New", newValue: "Active" } },
+    );
+    fakeUpdates([updates[0], anonymous]);
+
+    const result = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 1,
+    });
+
+    expect(result.changes).toEqual([
+      {
+        id: "2:state",
+        kind: "state",
+        at: "2026-12-02T09:00:00Z",
+        from: "New",
+        to: "Active",
+      },
+    ]);
+  });
+
   it("refuses a source id that isn't one of the organization's work items", async () => {
     fakeUpdates(updates);
 

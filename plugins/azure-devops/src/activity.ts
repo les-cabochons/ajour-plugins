@@ -64,7 +64,10 @@ function changesOf(update: AzureUpdate): BacklogActivityChange[] {
   const rev = update.rev ?? update.id;
   const at = fields["System.ChangedDate"]?.newValue;
   if (!at) return [];
-  const base = { at, actor: person(update.revisedBy) };
+  const base = {
+    at,
+    ...(update.revisedBy ? { actor: person(update.revisedBy) } : {}),
+  };
   // The first update creates the item; a link change on revision 1 doesn't.
   if (update.id === 1) {
     return [

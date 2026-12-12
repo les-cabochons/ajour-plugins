@@ -1,5 +1,5 @@
 import type {} from "@ajour/plugin-sdk/globals";
-import type { PluginModule } from "@ajour/plugin-sdk";
+import type { PluginConnection, PluginModule } from "@ajour/plugin-sdk";
 import { listIssueActivity } from "./activity.ts";
 import { listIssueComments, postIssueComment } from "./comments.ts";
 import { buildGitHubConfig } from "./config.ts";
@@ -149,7 +149,7 @@ export const listItemComments: NonNullable<PluginModule["listItemComments"]> = a
  * for Ajour's backlog peek. The SDK's module type doesn't name it yet.
  */
 export const listItemActivity = async (
-  connection: Parameters<NonNullable<PluginModule["listItemComments"]>>[0],
+  connection: PluginConnection,
   request: BacklogItemActivityRequest,
 ): Promise<BacklogItemActivityResult> => await listIssueActivity(buildGitHubConfig(connection), request);
 

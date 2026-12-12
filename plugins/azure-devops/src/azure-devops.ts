@@ -1368,15 +1368,20 @@ async function itemsThatPullInSpecs(
   baseItems: readonly AzureWorkItem[],
 ) {
   if (config.queryScope === "assigned_to_me") return baseItems;
-  const found = await Promise.all(
-    chunkValues(
-      baseItems.map((item) => item.id),
-      WIQL_TOP,
-    ).map((chunk) =>
-      executeWiqlQuery(config, buildBaseWiqlQuery("assigned_to_me", chunk)),
-    ),
-  );
-  const assigned = new Set(found.flat());
+  // One search after another, as the tree reads go, so a large tracked set
+  // doesn't send many at once.
+  const assigned = new Set<number>();
+  for (const chunk of chunkValues(
+    baseItems.map((item) => item.id),
+    WIQL_TOP,
+  )) {
+    for (const id of await executeWiqlQuery(
+      config,
+      buildBaseWiqlQuery("assigned_to_me", chunk),
+    )) {
+      assigned.add(id);
+    }
+  }
   return baseItems.filter((item) => assigned.has(item.id));
 }
 

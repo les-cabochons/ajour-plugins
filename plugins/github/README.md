@@ -217,6 +217,20 @@ The plugin also declares Ajour's connector capability, with settle:
   `writeSettle` closes or reopens the issue. A priority alone writes nothing:
   GitHub issues have no priority.
 
+### Titles
+
+The manifest declares `title` with `write` (les-cabochons/ajour#1094), so an
+agent's title edit in Ajour renames the issue. `writeSettle` takes `title`
+and renames the issue with the GraphQL `updateIssue` mutation before any
+state change, so the write needs no REST endpoint and no new permission: the
+token's write access to issues, as closing needs. A title the issue already
+has writes nothing. GitHub takes titles of up to 256 characters, more than
+the 240 Ajour writes, so the manifest gives no `maxLength`.
+
+GitHub has no single update for a title and a state, so a rename that went
+through stays when the state change after it fails. Ajour then shows its old
+title until the next sync brings the new one.
+
 ### Types, parents and sub-issues
 
 Each synced issue comes with its issue type, or "Issue" when its repository

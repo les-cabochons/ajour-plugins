@@ -104,13 +104,13 @@ ids are the ones Ajour gave this plugin on API 3, so a connection keeps its
 choices. Review pull requests came in 2.6.0: an update to it asks for consent
 once, and it starts off on every connection.
 
-| Choice                                | Token scope                                        | Unlocks                                                                                                           |
-| ------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Read the backlog (always on)          | Work Items (Read)                                  | Sync, WIQL queries and batch reads, comments, descriptions, the item's and the project's people                   |
-| Edit work items                       | Work Items (Read & write)                          | Estimate uploads (`pushEstimates`), settle, description writes, posting, editing and deleting comments, reactions |
-| Pull requests                         | Code (Read), and Project and Team (Read) for teams | Pull request sync and Deck's reads: changes, conversation and checks                                              |
-| Review pull requests                  | Code (Read & write)                                | Deck's comments, reviews and votes, and the other pull request writes                                             |
-| Search people across the organisation | Identity (Read)                                    | Mention and assignee suggestions from the organization's identities, for a typed query                            |
+| Choice                                | Token scope                                        | Unlocks                                                                                                                     |
+| ------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Read the backlog (always on)          | Work Items (Read)                                  | Sync, WIQL queries and batch reads, comments, descriptions, the item's and the project's people                             |
+| Edit work items                       | Work Items (Read & write)                          | Estimate uploads (`pushEstimates`), settle, title and description writes, posting, editing and deleting comments, reactions |
+| Pull requests                         | Code (Read), and Project and Team (Read) for teams | Pull request sync and Deck's reads: changes, conversation and checks                                                        |
+| Review pull requests                  | Code (Read & write)                                | Deck's comments, reviews and votes, and the other pull request writes                                                       |
+| Search people across the organisation | Identity (Read)                                    | Mention and assignee suggestions from the organization's identities, for a typed query                                      |
 
 A sync on a connection that can't edit work items still reads everything:
 Ajour holds the estimates it would upload for the user to review, so the
@@ -162,7 +162,7 @@ the plugin still tells the user the token was rejected.
 
 ## Settle support
 
-Its connector capability lists the item's work item type states and can write state, priority and assignee
+Its connector capability lists the item's work item type states and can write state, priority, assignee and title
 in one update. Set the connection's priority field to enable priority writes.
 Writing requires work-item read and write permissions.
 
@@ -193,6 +193,16 @@ such as `ana@contoso.com`. Mentions keep the identity id.
   empty value, as Microsoft's "Reset an identity field" sample does. A settle
   that only reassigns is a valid write. Assigning needs Work Items (Read &
   write), as settle does.
+
+## Titles
+
+The manifest declares `title` with `write` (les-cabochons/ajour#1094), so an
+agent's title edit in Ajour renames the work item. `writeSettle` takes
+`title` and sets `System.Title` in the same update as the state, priority and
+assignee. A settle that only renames is a valid write. Renaming needs Work
+Items (Read & write), as settle does. Azure DevOps takes titles of up to 255
+characters, more than the 240 Ajour writes, so the manifest gives no
+`maxLength`.
 
 ## Tags
 

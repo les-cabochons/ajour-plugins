@@ -295,6 +295,18 @@ export function assertConnectorPluginManifest(manifest) {
       );
     }
   }
+  // Titles Ajour writes back with `write`, on the settle write (ajour#1094).
+  const title = manifest.capabilities.connector?.title;
+  if (title !== undefined) {
+    assertRecord(title, "Connector manifest capabilities.connector.title");
+    assertOptionalBoolean(title.write, "Connector manifest capabilities.connector.title.write");
+    if (
+      title.maxLength !== undefined &&
+      (!Number.isInteger(title.maxLength) || title.maxLength < 1 || title.maxLength > 10_000)
+    ) {
+      throw new Error("Connector manifest capabilities.connector.title.maxLength must be a whole number from 1 to 10,000.");
+    }
+  }
 
   assertString(manifest.displayName, "Connector manifest displayName", {
     min: 1,

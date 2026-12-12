@@ -184,6 +184,8 @@ export interface ConnectorSettleWriteRequest {
   priority?: ConnectorPriorityLevel;
   /** A uniqueName, the id `searchAssignees` returns, assigns; null unassigns. */
   assignee?: string | null;
+  /** The work item's new System.Title, sent because the manifest declares `connector.title.write`. */
+  title?: string;
 }
 
 /** The item's values in Azure DevOps after the write. */

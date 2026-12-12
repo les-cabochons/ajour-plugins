@@ -246,6 +246,34 @@ describe("posting an Azure DevOps comment", () => {
     ).rejects.toThrow("A comment needs some text.");
   });
 
+  it("posts a comment as written, keeping the indentation of a code block", async () => {
+    const posts: Array<{ text: string }> = [];
+    stubAzureFetch(
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (/\/_apis\/wit\/workitems\/4821\?fields=System\.TeamProject/.test(url)) {
+          return json({ id: 4821, fields: { "System.TeamProject": "Contoso Portal" } });
+        }
+        const body = JSON.parse(String(init?.body)) as { text: string };
+        posts.push(body);
+        return json({
+          id: 99,
+          text: body.text,
+          format: "markdown",
+          createdBy: { id: ME, displayName: "Alex" },
+          createdDate: "2026-10-18T09:00:00Z",
+          modifiedDate: "2026-10-18T09:00:00Z",
+        });
+      }),
+    );
+    const body = "    const limit = 100;\n\nThat is the change.\n";
+
+    const result = await postAzureItemComment(config(), { sourceId: SOURCE_ID, body });
+
+    expect(posts).toEqual([{ text: body }]);
+    expect(result.comment.body).toBe(body);
+  });
+
   it("leaves links that are not mentions alone", () => {
     expect(toAzureMarkdown("[spec](https://example.com) and [@x](mention:bad)")).toBe(
       "[spec](https://example.com) and [@x](mention:bad)",

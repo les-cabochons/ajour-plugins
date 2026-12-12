@@ -287,6 +287,16 @@ export async function listAzureItemComments(
 }
 
 /**
+ * A comment goes to Azure DevOps as written, because leading spaces make a
+ * Markdown code block. Trimming only decides whether it has any text.
+ */
+function requireCommentText(body: string) {
+  if (!body.trim()) {
+    throw new Error("A comment needs some text.");
+  }
+}
+
+/**
  * Posts a Markdown comment at once (Ajour's ADR 0008). Markdown keeps Ajour's
  * text as written; mentions go as Azure DevOps @<id> mentions, which notify.
  */
@@ -295,10 +305,8 @@ export async function postAzureItemComment(
   request: BacklogPostItemCommentRequest,
 ): Promise<BacklogPostItemCommentResult> {
   const id = requireWorkItemId(config, request.sourceId);
-  const body = request.body.trim();
-  if (!body) {
-    throw new Error("A comment needs some text.");
-  }
+  const { body } = request;
+  requireCommentText(body);
   const project = await fetchProjectName(config, id);
   const created = await requestAzureDevOps<AzureComment>(
     config,
@@ -339,10 +347,8 @@ export async function editAzureItemComment(
   config: AzureDevOpsConnectionInput,
   request: BacklogEditItemCommentRequest,
 ): Promise<BacklogPostItemCommentResult> {
-  const body = request.body.trim();
-  if (!body) {
-    throw new Error("A comment needs some text.");
-  }
+  const { body } = request;
+  requireCommentText(body);
   const updated = await requestAzureDevOps<AzureComment>(
     config,
     await commentPath(config, request),

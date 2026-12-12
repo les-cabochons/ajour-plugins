@@ -7,6 +7,7 @@ import type { BacklogItemActivityRequest, BacklogItemActivityResult } from "./co
 import { readIssueDescription, writeIssueDescription } from "./description-source.ts";
 import { fetchViewer, GitHubClient, syncPullRequests as syncGitHubPullRequests } from "./github.ts";
 import { listIssueSettleStates, syncIssues, writeIssueSettle } from "./issues.ts";
+import { readSpecTrees } from "./spec-trees.ts";
 import { readFileAtCommit, readFilesAtCommits, readPullRequestFiles } from "./pull-request-content.ts";
 import { readChecks, readConversation, readLinkedTickets } from "./pull-request-review.ts";
 import { readVersions } from "./pull-request-versions.ts";
@@ -127,14 +128,24 @@ export const getPullRequestVersions: NonNullable<PluginModule["getPullRequestVer
   await readVersions(new GitHubClient(connection.id), request);
 
 /**
- * Issues assigned to you, as backlog items. With `changedSince`, only those
- * that changed after it (les-cabochons/ajour#1073).
+ * Issues assigned to you, as backlog items. With `sourceIds`, only those
+ * issues, as a refresh or an upload of one item asks. With `changedSince`,
+ * only those that changed after it (les-cabochons/ajour#1073). With
+ * `specTrees`, a full sync also brings the whole tree of each spec in scope
+ * (les-cabochons/ajour#1076).
  */
 export const syncConnection: NonNullable<PluginModule["syncConnection"]> = async (
   connection,
   workItems = [],
-  options?: { sourceIds?: string[]; changedSince?: string },
-) => await syncIssues(buildGitHubConfig(connection), connection, workItems, { changedSince: options?.changedSince });
+  options?: { sourceIds?: string[]; changedSince?: string; specTrees?: unknown },
+) => {
+  const specTrees = readSpecTrees(options?.specTrees);
+  return await syncIssues(buildGitHubConfig(connection), connection, workItems, {
+    ...(options?.sourceIds?.length ? { sourceIds: options.sourceIds } : {}),
+    changedSince: options?.changedSince,
+    ...(specTrees ? { specTrees } : {}),
+  });
+};
 
 export const listSettleStates: NonNullable<PluginModule["listSettleStates"]> = async (connection, request) =>
   await listIssueSettleStates(buildGitHubConfig(connection), request.sourceId);

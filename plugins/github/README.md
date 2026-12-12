@@ -323,7 +323,9 @@ too large for Ajour; or when more than 1,000 open issues you created match a
 search, GitHub search's limit. After a failed full sync Ajour's last full
 sync time stays where it was, so every sync that comes due is a full sync
 again, and the changed-since checks stop: until the trees fit, or you turn
-the process profile off, the connection does not sync at all.
+the process profile off, the connection does not sync at all
+(les-cabochons/ajour#1129 would let the plugin send what it could read,
+with nothing archived).
 
 A changed-since check reads no tree: the trees refresh at the next full
 sync, and a check never removes one.

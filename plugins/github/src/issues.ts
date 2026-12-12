@@ -38,7 +38,7 @@ interface GitHubIssue {
   stateReason: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | "DUPLICATE" | null;
   repository: { nameWithOwner: string };
   assignees: { nodes: { login: string }[] };
-  labels: { nodes: { name: string; color: string }[] };
+  labels?: { nodes: { name: string; color: string }[] };
 }
 
 const ISSUE_FIELDS = `

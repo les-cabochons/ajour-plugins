@@ -11,6 +11,7 @@
       "settle": true,
       "assign": true,
       "itemTypes": true,
+      "title": { "write": true },
       "comments": {
         "edit": true,
         "delete": true,

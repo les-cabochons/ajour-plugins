@@ -192,6 +192,8 @@ export interface ConnectorSettleWriteResult {
   stateCategory?: string;
   stateDone?: boolean;
   priority?: ConnectorPriorityLevel;
+  /** The tracker's id for the change, also on its activity changes. */
+  revision?: string;
 }
 
 export interface ConnectorPluginSyncResult {
@@ -795,6 +797,8 @@ export interface BacklogActivityChange {
   /** States, or people by display name. Absent means none. */
   from?: string;
   to?: string;
+  /** The revision a settle write answered for the write that made it. */
+  revision?: string;
 }
 
 export interface BacklogItemActivityResult {

@@ -263,7 +263,8 @@ creation, closes, reopens and assignee changes, newest first
 (les-cabochons/ajour#1086). `listItemActivity` reads them from the issue's
 GraphQL timeline (`AssignedEvent`, `UnassignedEvent`, `ClosedEvent`,
 `ReopenedEvent`), at most 100, with who made each one by login. A close names
-the state the issues sync gives, Closed or Closed as not planned. The creation
+the state the issues sync gives, Closed or Closed as not planned. A reopen
+whose close is past the events read names no previous state. The creation
 comes last, once every earlier event fits. Ajour reads it when the peek opens
 and never stores it. It needs only read access to issues.
 

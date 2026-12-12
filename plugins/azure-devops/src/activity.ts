@@ -18,13 +18,24 @@ import type {
  * the item's revision. So the item's revision only says where the updates
  * end at the earliest: the plugin reads forward from just before it until a
  * short page ends the list, then goes back a page at a time only until it
- * has enough changes.
+ * has enough changes. When the forward pages run out first, it finds the
+ * end with one-update reads before it reads back from there, so old changes
+ * never pass for the newest. A read that can't find the end, or reaches no
+ * change, fails rather than answer a partial list as the item's activity.
  */
 
 /** The most updates Azure DevOps answers in one page. */
 const PAGE_SIZE = 200;
 /** How many pages one read asks for at most: about the newest 1,000 updates. */
 const MAX_PAGES = 5;
+/**
+ * How many one-update reads finding the end may take: doubling from the
+ * last full page, then halving, it finds an end about 800,000 updates on.
+ */
+const MAX_PROBES = 24;
+
+const TOO_MANY_UPDATES =
+  "This work item has more updates than Ajour reads for its activity.";
 
 interface AzureIdentityRef {
   id?: string;
@@ -67,6 +78,8 @@ function changesOf(update: AzureUpdate): BacklogActivityChange[] {
   const base = {
     at,
     ...(update.revisedBy ? { actor: person(update.revisedBy) } : {}),
+    // The revision a settle write answers, so Ajour can tell its own writes.
+    revision: String(rev),
   };
   // The first update creates the item; a link change on revision 1 doesn't.
   if (update.id === 1) {
@@ -122,6 +135,45 @@ async function readUpdates(
   return answer.value ?? [];
 }
 
+/** Whether an update sits at position `index`. */
+async function hasUpdateAt(
+  config: AzureDevOpsConnectionInput,
+  id: number,
+  index: number,
+) {
+  return (await readUpdates(config, id, index, 1)).length > 0;
+}
+
+/**
+ * Where the updates end, past position `last`, which holds one: reads one
+ * update a step further, doubling the step, until one is missing, then
+ * halves the gap. Fails when that takes more than `MAX_PROBES` reads.
+ */
+async function findEnd(
+  config: AzureDevOpsConnectionInput,
+  id: number,
+  last: number,
+) {
+  let probes = 0;
+  const probe = async (index: number) => {
+    if (probes++ >= MAX_PROBES) throw new Error(TOO_MANY_UPDATES);
+    return await hasUpdateAt(config, id, index);
+  };
+  let step = PAGE_SIZE;
+  let missing = last + step;
+  while (await probe(missing)) {
+    last = missing;
+    step *= 2;
+    missing = last + step;
+  }
+  while (missing - last > 1) {
+    const middle = Math.floor((last + missing) / 2);
+    if (await probe(middle)) last = middle;
+    else missing = middle;
+  }
+  return last + 1;
+}
+
 /** The item's newest changes, newest first, with its creation once the read reaches it. */
 export async function listAzureItemActivity(
   config: AzureDevOpsConnectionInput,
@@ -139,17 +191,29 @@ export async function listAzureItemActivity(
   // short when no link-only update follows it: one request in the usual case.
   const start = Math.max(0, revisions - (PAGE_SIZE - 1));
   let pages = 0;
-  const newest: AzureUpdate[] = [];
+  let newest: AzureUpdate[] = [];
+  let ended = false;
   for (let skip = start; pages < MAX_PAGES; skip += PAGE_SIZE) {
     const page = await readUpdates(config, id, skip, PAGE_SIZE);
     pages++;
     newest.push(...page);
-    if (page.length < PAGE_SIZE) break;
+    if (page.length < PAGE_SIZE) {
+      ended = true;
+      break;
+    }
+  }
+  // Where the backward read starts: before the updates already read.
+  let end = start;
+  if (!ended) {
+    // Every page came back full, so the newest updates lie further on.
+    end = await findEnd(config, id, start + pages * PAGE_SIZE - 1);
+    newest = [];
+    pages = 0;
   }
   // Newest first.
   const changes = newest.flatMap(changesOf).reverse();
   for (
-    let end = start;
+    ;
     pages < MAX_PAGES && end > 0 && changes.length < request.limit;
     pages++
   ) {
@@ -158,5 +222,8 @@ export async function listAzureItemActivity(
     changes.push(...page.flatMap(changesOf).reverse());
     end = skip;
   }
+  // Updates are left to read and none of those read changed a field
+  // Activity shows: answering none would say the item has no changes.
+  if (changes.length === 0 && end > 0) throw new Error(TOO_MANY_UPDATES);
   return { viewer, changes: changes.slice(0, request.limit) };
 }

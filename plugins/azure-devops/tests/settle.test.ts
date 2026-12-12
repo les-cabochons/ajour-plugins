@@ -68,6 +68,7 @@ function fakeAzureDevOps({
   fields = [],
   rejectPatch,
   workflowFields,
+  revAfterPatch,
 }: {
   items: Record<number, Record<string, unknown>>;
   queryIds?: number[];
@@ -75,6 +76,8 @@ function fakeAzureDevOps({
   fields?: unknown[];
   rejectPatch?: string;
   workflowFields?: Record<string, unknown>;
+  /** The item's revision a PATCH answers. */
+  revAfterPatch?: number;
 }) {
   const patches: Array<{ id: number; body: unknown }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -109,6 +112,9 @@ function fakeAzureDevOps({
           items[id] = { ...items[id], [operation.path.replace("/fields/", "")]: operation.value };
         }
         items[id] = { ...items[id], ...workflowFields };
+        if (revAfterPatch !== undefined) {
+          return json({ id, rev: revAfterPatch, fields: items[id] });
+        }
       }
       return json({ id, fields: items[id] });
     }
@@ -268,6 +274,17 @@ describe("Azure DevOps settle", () => {
       stateDone: true,
       priority: "medium",
     });
+  });
+
+  it("answers the revision the write made, which the item's activity names too", async () => {
+    fakeAzureDevOps({ items: { 7: task("Fix login", "Active") }, revAfterPatch: 12 });
+
+    const result = await writeAzureSettle(buildConnection(), {
+      sourceId: sourceId(7),
+      state: "Closed",
+    });
+
+    expect(result).toMatchObject({ state: "Closed", revision: "12" });
   });
 
   it("writes a number to a numeric priority field, and only the state when asked", async () => {

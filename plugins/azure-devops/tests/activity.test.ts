@@ -134,6 +134,7 @@ describe("Azure DevOps item activity", () => {
       changes: [
         {
           id: "4:assignee",
+          revision: "4",
           kind: "assignee",
           at: "2026-12-04T09:00:00Z",
           actor: alex,
@@ -142,6 +143,7 @@ describe("Azure DevOps item activity", () => {
         },
         {
           id: "4:state",
+          revision: "4",
           kind: "state",
           at: "2026-12-04T09:00:00Z",
           actor: alex,
@@ -150,6 +152,7 @@ describe("Azure DevOps item activity", () => {
         },
         {
           id: "2:assignee",
+          revision: "2",
           kind: "assignee",
           at: "2026-12-02T09:00:00Z",
           actor: anaSilva,
@@ -157,6 +160,7 @@ describe("Azure DevOps item activity", () => {
         },
         {
           id: "1:created",
+          revision: "1",
           kind: "created",
           at: "2026-12-01T09:00:00Z",
           actor: anaSilva,
@@ -296,6 +300,85 @@ describe("Azure DevOps item activity", () => {
     ]);
   });
 
+  /** A link change made on its own: an update that keeps the item's revision. */
+  const linkOnly = (id: number, rev: number) => ({
+    id,
+    rev,
+    workItemId: 4821,
+    revisedBy: me,
+    revisedDate: "9999-01-01T00:00:00Z",
+    relations: { added: [] },
+  });
+
+  it("finds where the updates end before it reads the newest, when the forward pages run out", async () => {
+    // Revision 2 with 1,102 updates, 1,100 of them link changes: five full
+    // forward pages don't reach the end, where the state change sits.
+    const long = [
+      updates[0],
+      ...Array.from({ length: 1_100 }, (_, index) => linkOnly(2 + index, 1)),
+      {
+        ...update(2, me, "2026-12-08T09:00:00Z", {
+          "System.State": { oldValue: "New", newValue: "Active" },
+        }),
+        id: 1_102,
+      },
+    ];
+    fakeUpdates(long, 2);
+
+    const result = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 20,
+    });
+
+    expect(result.changes[0]).toMatchObject({
+      id: "2:state",
+      from: "New",
+      to: "Active",
+    });
+  });
+
+  it("fails rather than answer old changes as the newest when it can't find the end", async () => {
+    const requests: string[] = [];
+    stubAzureFetch(
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        requests.push(url.search);
+        if (url.pathname.endsWith("/_apis/connectionData")) {
+          return json({ authenticatedUser: { id: ME, providerDisplayName: "Alex" } });
+        }
+        if (url.pathname.endsWith("/_apis/wit/workitems/4821")) {
+          return json({ id: 4821, rev: 1 });
+        }
+        // An update at every position: the list never ends.
+        const skip = Number(url.searchParams.get("$skip") ?? 0);
+        const top = Number(url.searchParams.get("$top") ?? 200);
+        return json({
+          value: Array.from({ length: top }, (_, index) =>
+            linkOnly(skip + index + 1, 1),
+          ),
+        });
+      }),
+    );
+
+    await expect(
+      listAzureItemActivity(config(), { sourceId: SOURCE_ID, limit: 20 }),
+    ).rejects.toThrow("more updates than Ajour reads");
+    expect(requests.length).toBeLessThan(40);
+  });
+
+  it("fails rather than say there are no changes when none is among the newest updates it reads", async () => {
+    // Only the creation changed a field Activity shows, 1,500 updates back.
+    const linked = [
+      updates[0],
+      ...Array.from({ length: 1_500 }, (_, index) => linkOnly(2 + index, 1)),
+    ];
+    fakeUpdates(linked, 1);
+
+    await expect(
+      listAzureItemActivity(config(), { sourceId: SOURCE_ID, limit: 20 }),
+    ).rejects.toThrow("more updates than Ajour reads");
+  });
+
   it("leaves the author out when an update doesn't name one", async () => {
     const { revisedBy: _dropped, ...anonymous } = update(
       2,
@@ -313,6 +396,7 @@ describe("Azure DevOps item activity", () => {
     expect(result.changes).toEqual([
       {
         id: "2:state",
+        revision: "2",
         kind: "state",
         at: "2026-12-02T09:00:00Z",
         from: "New",

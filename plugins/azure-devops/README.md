@@ -209,9 +209,14 @@ The manifest declares `activity`, so Ajour's backlog peek lists a work item's
 creation and its state and assignee changes, newest first
 (les-cabochons/ajour#1086). `listItemActivity` reads the item's revision
 number, then `workItems/{id}/updates` from the newest revisions back, 200 at a
-time and at most 1,000, until it has the changes Ajour asked for. Each change
-names who made it, in the id space of comment authors, and the time Azure
-DevOps changed the item. Ajour reads it when the peek opens and never stores
+time and at most 1,000, until it has the changes Ajour asked for. Link changes
+made on their own add updates past the revision: when five forward pages
+don't reach the end, it finds the end with one-update reads before it reads
+back from there, and fails, so the peek says Activity couldn't load, rather
+than answer older changes as the newest or none at all. Each change names who
+made it, in the id space of comment authors, the time Azure DevOps changed the
+item, and its revision. A settle write answers the revision it made, so Ajour
+can mark the changes its MCP server wrote for certain. Ajour reads it when the peek opens and never stores
 it. It needs only Work Items (Read); the updates endpoint is new in 2.20.0,
 so updating asks the user to review the plugin's access once.
 

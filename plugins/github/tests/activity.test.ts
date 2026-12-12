@@ -118,8 +118,18 @@ describe("listItemActivity", () => {
     const result = await listItemActivity(connection, { sourceId: ISSUE_URL, limit: 2 });
 
     expect(result.changes.map((change) => change.id)).toEqual(["UE_1", "RE_1"]);
-    // Earlier events are past the page: a reopen reads from Closed.
-    expect(result.changes[1]).toMatchObject({ from: "Closed", to: "Open" });
+    // The close is past the page: it may have been Closed as not planned,
+    // so the reopen names no previous state rather than guess one.
+    expect(result.changes[1]).toMatchObject({ kind: "state", to: "Open" });
+    expect(result.changes[1]).not.toHaveProperty("from");
+  });
+
+  it("reads a close past the page's earlier events from Open, the only state a close leaves", async () => {
+    stubGitHub(() => issueAnswer([closed], true));
+
+    const result = await listItemActivity(connection, { sourceId: ISSUE_URL, limit: 5 });
+
+    expect(result.changes).toEqual([expect.objectContaining({ id: "CE_1", from: "Open", to: "Closed as not planned" })]);
   });
 
   it("keeps the creation within the limit", async () => {

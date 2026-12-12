@@ -94,7 +94,9 @@ export async function listIssueActivity(
   }
 
   // Oldest first, following the state from event to event. Before the
-  // page's first event it is unknown: a close is from Open, a reopen from Closed.
+  // page's first event it is unknown: a close is from Open, the only state a
+  // close leaves, and a reopen names no previous state, since the close
+  // before it may have been Closed or Closed as not planned.
   let state: string | undefined = issue.timelineItems.pageInfo.hasPreviousPage ? undefined : OPEN;
   const changes: BacklogActivityChange[] = [];
   for (const node of issue.timelineItems.nodes) {
@@ -115,7 +117,7 @@ export async function listIssueActivity(
         break;
       }
       case "ReopenedEvent":
-        changes.push({ ...base, kind: "state", from: state && state !== OPEN ? state : CLOSED, to: OPEN });
+        changes.push({ ...base, kind: "state", ...(state ? { from: state !== OPEN ? state : CLOSED } : {}), to: OPEN });
         state = OPEN;
         break;
     }

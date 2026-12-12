@@ -1,6 +1,6 @@
 {
   "id": "azure_devops",
-  "version": "2.21.0",
+  "version": "2.24.0",
   "apiVersion": 4,
   "displayName": "Azure DevOps",
   "description": "Sync Azure DevOps work items into backlog, and bring in the pull requests you wrote or were asked to review.",
@@ -29,7 +29,8 @@
         "write": true,
         "maxLength": 1000000
       },
-      "labels": {}
+      "labels": {},
+      "activity": {}
     },
     "codeHost": {}
   },
@@ -308,6 +309,11 @@
       },
       {
         "method": "GET",
+        "path": "/_apis/wit/workItems/*/updates",
+        "access": "readBacklog"
+      },
+      {
+        "method": "GET",
         "path": "/*/_apis/wit/workItems/*/comments",
         "access": "readBacklog"
       },
@@ -535,6 +541,11 @@
           },
           {
             "method": "GET",
+            "path": "/_apis/wit/workItems/*/updates",
+            "access": "readBacklog"
+          },
+          {
+            "method": "GET",
             "path": "/*/_apis/wit/workItems/*/comments",
             "access": "readBacklog"
           },
@@ -710,6 +721,11 @@
           {
             "method": "GET",
             "path": "/*/_apis/wit/workitemicons/*",
+            "access": "readBacklog"
+          },
+          {
+            "method": "GET",
+            "path": "/*/_apis/wit/workItems/*/updates",
             "access": "readBacklog"
           },
           {

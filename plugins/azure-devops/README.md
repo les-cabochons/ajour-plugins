@@ -133,6 +133,7 @@ and its broker refuses anything else. Paths are under the Organization URL;
 | GET           | `/_apis/wit/fields`, `/_apis/wit/workitems`, `/_apis/wit/workitems/*`                                          | Read the backlog                      |
 | GET           | `/*/_apis/wit/workitemtypes/*/states`, `/*/_apis/wit/workitemtypes/*/fields`                                   | Read the backlog                      |
 | GET           | `/*/_apis/wit/workitemtypes`, `/_apis/wit/workitemicons/*` (as `image/svg+xml`)                                | Read the backlog                      |
+| GET           | `/_apis/wit/workItems/*/updates`                                                                               | Read the backlog                      |
 | GET           | `/*/_apis/wit/workItems/*/comments`, `/*/_apis/wit/workItems/*/comments/*`                                     | Read the backlog                      |
 | PATCH         | `/_apis/wit/workitems/*` (as `application/json-patch+json`)                                                    | Edit work items                       |
 | POST          | `/*/_apis/wit/workItems/*/comments`                                                                            | Edit work items                       |
@@ -159,6 +160,49 @@ A rejected token answers 401, a 203 with the sign-in page, or a redirect to sign
 in. The broker follows a redirect only within the organization's origin and to
 an endpoint above, and hands any other back as it is without following it, so
 the plugin still tells the user the token was rejected.
+
+## Types, parents and subitems
+
+A sync queries every work item type except the hidden and test ones
+(les-cabochons/ajour#364): test cases, test plans and suites, shared steps
+and parameters, and code review and feedback requests and responses. The
+WIQL query leaves out each type in Azure DevOps' hidden types category and
+in the test, code review and feedback categories, then the same types by
+name. WIQL matches a category a server lacks to no type, without an error,
+so the names cover a server whose categories don't hold them. A Feature, an
+Epic or a custom type syncs like a Task. The query asks only for open
+items: it leaves out the states Closed, Done and Removed, the Completed and
+Removed states of Azure DevOps' processes, since WIQL has no documented way
+to ask by state category. Done items come from their tracked ids. The query
+returns at most 200 work items, the most recently changed first. When it
+comes back full, the items Ajour tracks that it left out are asked for by
+id, in the same scope, and those still open come too: a full query never
+reads as a removal.
+
+Each synced work item links to its parent, whatever its type, by the
+parent's own source id, built from the parent's project. A parent the token
+can't read leaves the link out. The parent and all the item's children,
+through the hierarchy links, come as `contextItems` when they aren't synced
+items themselves, whatever their type, state or owner, done ones included.
+Each comes once, with its owner's display name and remaining estimate, and
+no description. A parent links to its own parent only when the result holds
+that one too. The done lookups and the estimate write-back read synced items
+only, and a done item that is also a parent or child comes once, as a done
+item, with its parent link. Children are read 200 to a batch, after the rest
+of the sync.
+
+The context never makes a sync fail. Ajour refuses a sync result over
+8 MiB, so context items fill at most 2 MiB, and never take the result past
+6 MiB: the parents first, then children until one doesn't fit. The plugin
+reads no further children after that one. A child left out still opens from
+its parent in Azure DevOps, and the plugin's log says how many were left
+out. In a test with 200 synced items of 60 children each, with long titles,
+a context item takes about 650 bytes, so about 3,100 fit.
+
+Synced items stay flat for an Ajour that reads the older fields: `depth` 0,
+`selectable` true, done items included, and `childCount` 0. Titles, done
+items' included, are cut to Ajour's 240 characters. An Ajour without source items ignores
+`contextItems`.
 
 ## Settle support
 
@@ -211,6 +255,23 @@ The manifest declares `labels`, so each sync sends a work item's
 The tags are split on `;` and trimmed, each kept once ignoring case, as Azure
 DevOps compares them, and capped at 100. Tags have no color. An untagged item
 sends an empty list. Reading tags needs only Work Items (Read).
+
+## Activity
+
+The manifest declares `activity`, so Ajour's backlog peek lists a work item's
+creation and its state and assignee changes, newest first
+(les-cabochons/ajour#1086). `listItemActivity` reads the item's revision
+number, then `workItems/{id}/updates` from the newest revisions back, 200 at a
+time and at most 1,000, until it has the changes Ajour asked for. Link changes
+made on their own add updates past the revision: when five forward pages
+don't reach the end, it finds the end with one-update reads before it reads
+back from there, and fails, so the peek says Activity couldn't load, rather
+than answer older changes as the newest or none at all. Each change names who
+made it, in the id space of comment authors, the time Azure DevOps changed the
+item, and its revision. A settle write answers the revision it made, so Ajour
+can mark the changes its MCP server wrote for certain. Ajour reads it when the peek opens and never stores
+it. It needs only Work Items (Read); the updates endpoint is new in 2.23.0,
+so updating asks the user to review the plugin's access once.
 
 ## Descriptions
 

@@ -282,6 +282,7 @@ describe("the source entrypoint", () => {
       "getPullRequestContent",
       "getPullRequestConversation",
       "getPullRequestVersions",
+      "listItemActivity",
       "listItemComments",
       "listSettleStates",
       "mergePullRequest",

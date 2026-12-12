@@ -269,7 +269,9 @@ It keeps the first page's ETag: the next check from the same time sends it as
 same list. It lists every page; past 10,000 changed issues it fails the check
 rather than send part of them, and Ajour runs a full sync next. A GraphQL
 failure while it reads them fails the check too, so Ajour never counts it as
-fresh; only an issue deleted in between is left out. Full syncs still run at
+fresh; only an issue deleted in between, in a repository it still reads, is
+left out. A repository that is gone or that the token can no longer read
+fails the check. Full syncs still run at
 the connection's interval: only they see issues you were unassigned from.
 
 ### Descriptions

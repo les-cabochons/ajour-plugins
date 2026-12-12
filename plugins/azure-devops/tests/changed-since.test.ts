@@ -23,7 +23,9 @@ function install(changed: number[] = [7]) {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(request.query ?? {})) query.append(key, String(value));
       if (request.path.endsWith("/_apis/wit/wiql") && request.bodyText?.includes("System.ChangedDate] >=")) {
-        return { status: 200, json: { workItems: changed.map((id) => ({ id })) } };
+        // WIQL answers at most `$top` items, as the service does.
+        const top = Number(query.get("$top") ?? changed.length);
+        return { status: 200, json: { workItems: changed.slice(0, top).map((id) => ({ id })) } };
       }
       return fixture.answer({
         method: request.method,
@@ -56,7 +58,8 @@ describe("a changed-since sync", () => {
     await plugin.syncConnection!(connection(), [], { changedSince: SINCE });
 
     const wiql = fake.requests.find((request) => request.path.endsWith("/_apis/wit/wiql"))!;
-    expect(wiql.query).toMatchObject({ timePrecision: true, "api-version": "7.1" });
+    // One item more than a sync reads, to tell a list that was cut off.
+    expect(wiql.query).toMatchObject({ $top: 201, timePrecision: true, "api-version": "7.1" });
     const text = JSON.parse(wiql.bodyText!).query as string;
     expect(text).toContain(`[System.ChangedDate] >= '${SINCE}'`);
     expect(text).toContain("[System.AssignedTo] = @Me");
@@ -94,6 +97,22 @@ describe("a changed-since sync", () => {
     expect(result.workItemUpdates).toEqual([]);
     expect(fake.requests.filter((request) => request.method === "PATCH")).toEqual([]);
     expect(fake.requests.filter((request) => request.path.includes("/40/comments"))).toEqual([]);
+  });
+
+  it("fails rather than answer part of the list when more items changed than WIQL answers at once", async () => {
+    install(Array.from({ length: 250 }, (_, index) => 1000 + index));
+
+    await expect(plugin.syncConnection!(connection(), tracked, { changedSince: SINCE })).rejects.toThrow(
+      /More than 200 work items changed/,
+    );
+  });
+
+  it("answers a check with exactly as many changed items as WIQL answers at once", async () => {
+    install(Array.from({ length: 200 }, (_, index) => (index === 0 ? 7 : 1000 + index)));
+
+    const result = await plugin.syncConnection!(connection(), tracked, { changedSince: SINCE });
+
+    expect(result.items.map((item) => item.sourceId)).toContain(SOURCE(7));
   });
 
   it("keeps a full sync as it was: the whole query, and every settled item's comments", async () => {

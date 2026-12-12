@@ -211,7 +211,9 @@ plugin adds `[System.ChangedDate] >= '<time>'` to its WIQL query, with
 `timePrecision=true` so the time counts to the second, and reads only the
 items it returns: the comments, estimates and done states of the others, a
 parent fetched only to show the hierarchy included, wait for the next full
-sync, which still runs at the connection's interval. Azure DevOps
+sync, which still runs at the connection's interval. When more than 200
+items changed, more than the query reads, the check fails rather than send
+part of them, and Ajour runs a full sync next. Azure DevOps
 answers a throttled request with `Retry-After` or `X-RateLimit-Delay`, and
 Ajour then keeps the connection to its interval.
 

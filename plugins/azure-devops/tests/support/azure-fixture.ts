@@ -428,14 +428,19 @@ export function createAzureFixture(organizationUrl: string) {
       });
     }
     if (method === "GET" && path === "/_apis/wit/fields") return json({ value: FIELDS });
+    /** WIQL answers at most `$top` items, as the service does. */
+    const top = <T>(list: T[]) => {
+      const limit = Number(query.get("$top") ?? Number.NaN);
+      return Number.isInteger(limit) ? list.slice(0, limit) : list;
+    };
     if (method === "POST" && path === "/_apis/wit/wiql") {
       const open = [...items.values()].filter(
         (item) => item.fields["System.State"] !== "Closed" && item.fields["System.AssignedTo"] !== undefined,
       );
-      return json({ workItems: open.map((item) => ({ id: item.id })) });
+      return json({ workItems: top(open.map((item) => ({ id: item.id }))) });
     }
     if (method === "POST" && path === `/${PROJECT}/_apis/wit/wiql`) {
-      return json({ workItems: [...items.keys()].map((id) => ({ id })) });
+      return json({ workItems: top([...items.keys()].map((id) => ({ id }))) });
     }
     if (method === "POST" && path === "/_apis/wit/workitemsbatch") {
       const batch = JSON.parse(request.body ?? "{}") as { ids: number[]; fields?: string[]; $expand?: string };

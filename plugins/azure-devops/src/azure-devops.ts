@@ -548,11 +548,19 @@ function projectQueryPath(organizationUrl: string) {
   return suffix[0] ? `/${suffix[0]}/_apis/wit/wiql` : "/_apis/wit/wiql";
 }
 
+/** The most work items a sync's WIQL query reads. */
+const WIQL_TOP = 200;
+
 async function executeWiqlQuery(
   config: AzureDevOpsConnectionInput,
   query: string,
-  /** Compare dates to the second, not the day, as a changed-since sync needs. */
-  timePrecision = false,
+  /**
+   * A changed-since sync (les-cabochons/ajour#1073): compare dates to the
+   * second, not the day, and fail rather than answer part of the list when
+   * more items changed than the query reads. It asks for one item more
+   * than it reads to tell.
+   */
+  changedSince = false,
 ): Promise<number[]> {
   const response = await requestAzureDevOps<AzureWiqlResponse>(
     config,
@@ -560,15 +568,20 @@ async function executeWiqlQuery(
     {
       method: "POST",
       query: {
-        $top: 200,
-        ...(timePrecision ? { timePrecision: true } : {}),
+        $top: changedSince ? WIQL_TOP + 1 : WIQL_TOP,
+        ...(changedSince ? { timePrecision: true } : {}),
         "api-version": "7.1",
       },
       body: JSON.stringify({ query }),
     },
   );
 
-  return (response.workItems ?? []).map((item) => item.id);
+  const ids = (response.workItems ?? []).map((item) => item.id);
+  if (changedSince && ids.length > WIQL_TOP)
+    throw new Error(
+      `More than ${WIQL_TOP} work items changed since the last full sync. A full sync reads them.`,
+    );
+  return ids;
 }
 
 function chunkValues(values: number[], chunkSize: number) {

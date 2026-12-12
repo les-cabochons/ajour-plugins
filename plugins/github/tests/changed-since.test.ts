@@ -276,6 +276,42 @@ describe("a changed-since sync", () => {
     expect(result.items.map((item) => item.sourceId)).toEqual(["https://github.com/acme/api/issues/1"]);
   });
 
+  it.each([
+    [
+      "the repository is gone or the token lost access to it",
+      { i0: { issue: issue(1) }, i1: null },
+      [{ type: "NOT_FOUND", path: ["i1"], message: "Could not resolve to a Repository with the name 'acme/api'." }],
+    ],
+    [
+      "a field inside an issue is missing",
+      { i0: { issue: issue(1) }, i1: { issue: issue(2, { parent: null }) } },
+      [{ type: "NOT_FOUND", path: ["i1", "issue", "parent"], message: "Could not resolve to a node." }],
+    ],
+    [
+      "the missing issue is not one the check asked for",
+      { i0: { issue: issue(1) }, i1: { issue: issue(2) } },
+      [{ type: "NOT_FOUND", path: ["i7", "issue"], message: "Could not resolve to an Issue with the number of 9." }],
+    ],
+    [
+      "an error names no path",
+      { i0: { issue: issue(1) }, i1: { issue: null } },
+      [{ type: "NOT_FOUND", message: "Could not resolve to an Issue with the number of 2." }],
+    ],
+    [
+      "an issue's error says it was found",
+      { i0: { issue: issue(1) }, i1: { issue: issue(2) } },
+      [{ type: "NOT_FOUND", path: ["i1", "issue"], message: "Could not resolve to an Issue with the number of 2." }],
+    ],
+    ["a repository answers null with no error", { i0: { issue: issue(1) }, i1: null }, []],
+  ])("fails when %s, rather than leave issues out of the check", async (_case, data, errors) => {
+    stubGitHub(
+      (call) => (call.query.includes("issue(number:") ? new PartialAnswer(data, errors) : { nodes: [] }),
+      () => json([restIssue(1), restIssue(2)]),
+    );
+
+    await expect(syncIssues(config, connection, [], { changedSince: SINCE })).rejects.toThrow();
+  });
+
   it("fails with GitHub's status when it refuses the list", async () => {
     stubGitHub(graphqlIssues({}), () => json({ message: "API rate limit exceeded" }, 403));
 

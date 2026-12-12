@@ -10,7 +10,7 @@ import type {
   ConnectorSyncWorkItem,
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
-import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } from "./github.ts";
+import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -402,8 +402,9 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string) 
 /**
  * The issues `refs` name, read with the sync fields. A full sync's lookup of
  * closed tracked issues skips any it can't read. A check's (`strict`) skips
- * only an issue that no longer exists, and any other failure fails it, so
- * the check never counts a part of its list as the whole.
+ * only an issue that no longer exists in a repository it still reads (see
+ * `deletedIssue`), and any other failure fails it, so the check never counts
+ * a part of its list as the whole.
  */
 async function fetchIssues(
   client: GitHubClient,
@@ -427,7 +428,11 @@ async function fetchIssues(
     const query = `query(${declarations.join(", ")}) { ${selections.join("\n")} }`;
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
-      data = strict ? await client.queryAllowingMissing(query, variables) : await client.query(query, variables);
+      data = strict
+        ? await client.queryAllowing<typeof data>(query, variables, (error, answer) =>
+            deletedIssue(error, answer, batch.length),
+          )
+        : await client.query(query, variables);
     } catch (error) {
       if (strict) throw error;
       // A repository the token can no longer see fails the whole batch.
@@ -437,11 +442,33 @@ async function fetchIssues(
       }
       continue;
     }
+    // A repository that answers null is gone, or the token lost access.
+    if (strict && batch.some((_, index) => !data[`i${index}`]))
+      throw new Error("GitHub no longer shows a repository of the changed issues.");
     for (const entry of Object.values(data)) {
       if (entry?.issue) issues.push(entry.issue);
     }
   }
   return issues;
+}
+
+/**
+ * Whether a batched read's error says only that one of its issues no longer
+ * exists: NOT_FOUND on `i<n>.issue` for an alias of the batch, whose
+ * repository answered and whose issue is null. An error on a repository,
+ * inside an issue, or with no path is something else.
+ */
+function deletedIssue(
+  error: GraphQLError,
+  data: Record<string, { issue: GitHubIssue | null } | null>,
+  batchSize: number,
+) {
+  const [alias, field, ...rest] = error.path ?? [];
+  if (error.type !== "NOT_FOUND" || field !== "issue" || rest.length > 0) return false;
+  const index = typeof alias === "string" ? /^i(\d+)$/.exec(alias)?.[1] : undefined;
+  if (index === undefined || Number(index) >= batchSize) return false;
+  const entry = data[alias as string];
+  return entry !== null && entry !== undefined && entry.issue === null;
 }
 
 /**

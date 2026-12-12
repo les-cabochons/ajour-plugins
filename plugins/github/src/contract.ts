@@ -657,3 +657,32 @@ export interface BacklogPostItemCommentRequest {
 export interface BacklogPostItemCommentResult {
   comment: BacklogComment;
 }
+
+/**
+ * Mirrors packages/shared/backlog-activity.ts (les-cabochons/ajour#1086):
+ * `listItemActivity`, declared as `capabilities.connector.activity`.
+ */
+export interface BacklogItemActivityRequest {
+  sourceId: string;
+  /** 1 to 100: how many of the newest changes to answer. */
+  limit: number;
+}
+
+export interface BacklogActivityChange {
+  /** Unique within the item. */
+  id: string;
+  kind: "created" | "state" | "assignee";
+  /** ISO 8601. */
+  at: string;
+  /** Who made it, in the id space of comment authors. */
+  actor?: BacklogPerson;
+  /** States, or people by display name. Absent means none. */
+  from?: string;
+  to?: string;
+}
+
+export interface BacklogItemActivityResult {
+  viewer?: BacklogPerson;
+  /** Newest first, at most `limit`. */
+  changes: BacklogActivityChange[];
+}

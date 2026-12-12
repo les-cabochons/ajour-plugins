@@ -224,6 +224,17 @@ first 100, with their colors, closed issues included
 (les-cabochons/ajour#1072). It reads them with the issue, so no extra call
 or permission is needed.
 
+### Activity
+
+The manifest declares `activity`, so Ajour's backlog peek lists an issue's
+creation, closes, reopens and assignee changes, newest first
+(les-cabochons/ajour#1086). `listItemActivity` reads them from the issue's
+GraphQL timeline (`AssignedEvent`, `UnassignedEvent`, `ClosedEvent`,
+`ReopenedEvent`), at most 100, with who made each one by login. A close names
+the state the issues sync gives, Closed or Closed as not planned. The creation
+comes last, once every earlier event fits. Ajour reads it when the peek opens
+and never stores it. It needs only read access to issues.
+
 ### Descriptions
 
 The plugin declares `connector.description` with `write` and a `maxLength` of

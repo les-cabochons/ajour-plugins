@@ -74,7 +74,7 @@ const ADD_COMMENT_MUTATION = `mutation($subjectId: ID!, $body: String!) {
 const MAX_PAGE_SIZE = 20;
 
 /** A person's id is their login, which comment authors and the viewer share. */
-function person(actor: GitHubActor | null): BacklogPerson {
+export function person(actor: GitHubActor | null): BacklogPerson {
   const user = toUser(actor);
   return { id: user.login, displayName: user.displayName?.trim() || user.login };
 }

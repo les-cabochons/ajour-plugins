@@ -133,6 +133,7 @@ and its broker refuses anything else. Paths are under the Organization URL;
 | GET           | `/_apis/wit/fields`, `/_apis/wit/workitems`, `/_apis/wit/workitems/*`                                          | Read the backlog                      |
 | GET           | `/*/_apis/wit/workitemtypes/*/states`, `/*/_apis/wit/workitemtypes/*/fields`                                   | Read the backlog                      |
 | GET           | `/*/_apis/wit/workitemtypes`, `/_apis/wit/workitemicons/*` (as `image/svg+xml`)                                | Read the backlog                      |
+| GET           | `/_apis/wit/workItems/*/updates`                                                                               | Read the backlog                      |
 | GET           | `/*/_apis/wit/workItems/*/comments`, `/*/_apis/wit/workItems/*/comments/*`                                     | Read the backlog                      |
 | PATCH         | `/_apis/wit/workitems/*` (as `application/json-patch+json`)                                                    | Edit work items                       |
 | POST          | `/*/_apis/wit/workItems/*/comments`                                                                            | Edit work items                       |
@@ -201,6 +202,18 @@ The manifest declares `labels`, so each sync sends a work item's
 The tags are split on `;` and trimmed, each kept once ignoring case, as Azure
 DevOps compares them, and capped at 100. Tags have no color. An untagged item
 sends an empty list. Reading tags needs only Work Items (Read).
+
+## Activity
+
+The manifest declares `activity`, so Ajour's backlog peek lists a work item's
+creation and its state and assignee changes, newest first
+(les-cabochons/ajour#1086). `listItemActivity` reads the item's revision
+number, then `workItems/{id}/updates` from the newest revisions back, 200 at a
+time and at most 1,000, until it has the changes Ajour asked for. Each change
+names who made it, in the id space of comment authors, and the time Azure
+DevOps changed the item. Ajour reads it when the peek opens and never stores
+it. It needs only Work Items (Read); the updates endpoint is new in 2.20.0,
+so updating asks the user to review the plugin's access once.
 
 ## Descriptions
 

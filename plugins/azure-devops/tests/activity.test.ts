@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AzureDevOpsConnectionInput } from "../src/azure-devops.ts";
+import { listAzureItemActivity } from "../src/activity.ts";
+import {
+  DEFAULT_PRIORITY_LEVEL_VALUES,
+  parsePriorityLevelRanges,
+} from "../src/priority-levels.ts";
+import { ALL_ACCESS, stubAzureFetch } from "./support/azure-ajour.ts";
+
+/*
+ * A work item's activity for Ajour's backlog peek (les-cabochons/ajour#1086):
+ * its creation and its state and assignee changes, newest first, from
+ * `workItems/{id}/updates` answers in the shape Azure DevOps gives.
+ */
+
+const ORG = "https://dev.azure.com/contoso";
+const ANA = "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d";
+const ME = "11111111-2222-3333-4444-555555555555";
+const SOURCE_ID = `${ORG}/Contoso%20Portal/_workitems/edit/4821`;
+
+function config(): AzureDevOpsConnectionInput {
+  return {
+    id: "connection-1",
+    label: "Main connection",
+    tenantLabel: "Contoso",
+    organizationUrl: ORG,
+    access: ALL_ACCESS,
+    queryScope: "assigned_to_me",
+    priorityLevels: parsePriorityLevelRanges(DEFAULT_PRIORITY_LEVEL_VALUES),
+  };
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const ana = {
+  id: ANA,
+  displayName: "Ana Silva",
+  uniqueName: "ana@contoso.com",
+};
+const me = {
+  id: ME.toUpperCase(),
+  displayName: "Alex",
+  uniqueName: "alex@contoso.com",
+};
+
+/** Update `rev` as Azure DevOps answers it: who made it, when, and the fields it changed. */
+function update(
+  rev: number,
+  by: object,
+  at: string,
+  fields: Record<string, unknown> = {},
+) {
+  return {
+    id: rev,
+    rev,
+    workItemId: 4821,
+    revisedBy: by,
+    revisedDate: "9999-01-01T00:00:00Z",
+    fields: { "System.ChangedDate": { newValue: at }, ...fields },
+  };
+}
+
+const updates = [
+  update(1, ana, "2026-12-01T09:00:00Z", {
+    "System.State": { newValue: "New" },
+    "System.CreatedDate": { newValue: "2026-12-01T09:00:00Z" },
+  }),
+  update(2, ana, "2026-12-02T09:00:00Z", {
+    "System.AssignedTo": { newValue: me },
+  }),
+  // A description edit: not an activity change.
+  update(3, me, "2026-12-03T09:00:00Z", {
+    "System.Description": { newValue: "<p>More</p>" },
+  }),
+  update(4, me, "2026-12-04T09:00:00Z", {
+    "System.State": { oldValue: "New", newValue: "Active" },
+    "System.AssignedTo": { oldValue: me, newValue: ana },
+  }),
+];
+
+/** Answers the work item's revision and its updates past `$skip`, at most `$top`. */
+function fakeUpdates(all: unknown[], rev = all.length) {
+  const requests: string[] = [];
+  stubAzureFetch(
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      requests.push(`${url.pathname}${url.search}`);
+      if (url.pathname.endsWith("/_apis/connectionData")) {
+        return json({
+          authenticatedUser: {
+            id: ME.toUpperCase(),
+            providerDisplayName: "Alex",
+          },
+        });
+      }
+      if (url.pathname.endsWith("/_apis/wit/workitems/4821")) {
+        return json({ id: 4821, rev, fields: { "System.Rev": rev } });
+      }
+      if (url.pathname.endsWith("/_apis/wit/workItems/4821/updates")) {
+        const skip = Number(url.searchParams.get("$skip") ?? 0);
+        const top = Number(url.searchParams.get("$top") ?? 200);
+        const value = all.slice(skip, skip + top);
+        return json({ count: value.length, value });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  return { requests };
+}
+
+describe("Azure DevOps item activity", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("reads the creation and the state and assignee changes, newest first, with the viewer", async () => {
+    const { requests } = fakeUpdates(updates);
+
+    const result = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 20,
+    });
+
+    const alex = { id: ME, displayName: "Alex" };
+    const anaSilva = { id: ANA, displayName: "Ana Silva" };
+    expect(result).toEqual({
+      viewer: alex,
+      changes: [
+        {
+          id: "4:assignee",
+          kind: "assignee",
+          at: "2026-12-04T09:00:00Z",
+          actor: alex,
+          from: "Alex",
+          to: "Ana Silva",
+        },
+        {
+          id: "4:state",
+          kind: "state",
+          at: "2026-12-04T09:00:00Z",
+          actor: alex,
+          from: "New",
+          to: "Active",
+        },
+        {
+          id: "2:assignee",
+          kind: "assignee",
+          at: "2026-12-02T09:00:00Z",
+          actor: anaSilva,
+          to: "Alex",
+        },
+        {
+          id: "1:created",
+          kind: "created",
+          at: "2026-12-01T09:00:00Z",
+          actor: anaSilva,
+        },
+      ],
+    });
+    expect(requests).toContainEqual(
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=4&%24skip=0&api-version=7.1",
+    );
+  });
+
+  it("reads the newest updates of a long history, going back only until it has enough", async () => {
+    const long = [
+      ...updates,
+      ...Array.from({ length: 300 }, (_, index) =>
+        update(
+          5 + index,
+          me,
+          `2026-12-05T09:${String(index % 60).padStart(2, "0")}:00Z`,
+          {
+            "System.Description": { newValue: `<p>${index}</p>` },
+          },
+        ),
+      ),
+      update(305, me, "2026-12-06T09:00:00Z", {
+        "System.State": { oldValue: "Active", newValue: "Resolved" },
+      }),
+    ];
+    const { requests } = fakeUpdates(long);
+
+    const newest = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 1,
+    });
+    expect(newest.changes.map((change) => change.id)).toEqual(["305:state"]);
+    expect(requests.filter((request) => request.includes("/updates"))).toEqual([
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=105&api-version=7.1",
+    ]);
+
+    requests.length = 0;
+    const all = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 20,
+    });
+    expect(all.changes.map((change) => change.id)).toEqual([
+      "305:state",
+      "4:assignee",
+      "4:state",
+      "2:assignee",
+      "1:created",
+    ]);
+    expect(
+      requests.filter((request) => request.includes("/updates")),
+    ).toHaveLength(2);
+  });
+
+  it("refuses a source id that isn't one of the organization's work items", async () => {
+    fakeUpdates(updates);
+
+    await expect(
+      listAzureItemActivity(config(), {
+        sourceId: "https://dev.azure.com/other/_workitems/edit/1",
+        limit: 5,
+      }),
+    ).rejects.toThrow("is not an Azure DevOps work item");
+  });
+});

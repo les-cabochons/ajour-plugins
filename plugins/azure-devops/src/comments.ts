@@ -148,7 +148,7 @@ export function commentBodyToMarkdown(comment: AzureComment) {
   );
 }
 
-function person(identity: AzureIdentity | undefined): BacklogPerson {
+export function person(identity: AzureIdentity | undefined): BacklogPerson {
   return {
     id: identity?.id?.toLowerCase() ?? "unknown",
     displayName:
@@ -186,7 +186,7 @@ export function toBacklogComment(comment: AzureComment): BacklogComment {
   };
 }
 
-async function fetchViewer(
+export async function fetchViewer(
   config: AzureDevOpsConnectionInput,
   init?: AzureRequestInit,
 ): Promise<BacklogPerson> {
@@ -227,7 +227,7 @@ async function fetchProjectName(
   return project;
 }
 
-function requireWorkItemId(
+export function requireWorkItemId(
   config: AzureDevOpsConnectionInput,
   sourceId: string,
 ) {

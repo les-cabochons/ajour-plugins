@@ -26,6 +26,31 @@ interface FakeIssue {
   parent?: number;
 }
 
+/** GitHub refuses a GraphQL query that could ask for more nodes than this. */
+const MAX_NODES = 500_000;
+
+/**
+ * The nodes a query could ask for, as GitHub counts them: each connection's
+ * `first:` (or a `nodes(ids:)` list's length) times those of the
+ * connections around it, added up.
+ */
+function nodesAskedFor(call: GraphQLCall) {
+  let total = 0;
+  const factors = [1];
+  let pending: number | undefined;
+  for (const token of call.query.matchAll(/first:\s*(\d+)|nodes\(ids:\s*\$(\w+)\)|[{}]/g)) {
+    if (token[1]) pending = Number(token[1]);
+    else if (token[2]) pending = (call.variables[token[2]] as unknown[]).length;
+    else if (token[0] === "{") {
+      const factor = factors.at(-1)! * (pending ?? 1);
+      if (pending !== undefined) total += factor;
+      factors.push(factor);
+      pending = undefined;
+    } else factors.pop();
+  }
+  return total;
+}
+
 const urlOf = (issue: FakeIssue) => `https://github.com/${issue.repository ?? "acme/api"}/issues/${issue.number}`;
 
 /**
@@ -66,6 +91,15 @@ function gitHubWith(
     search: { issueCount: found.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: found.map(full) },
   });
   const respond = (call: GraphQLCall) => {
+    const nodes = nodesAskedFor(call);
+    if (nodes > MAX_NODES) {
+      return new PartialAnswer(null, [
+        {
+          type: "MAX_NODE_LIMIT_EXCEEDED",
+          message: `This query requests up to ${nodes.toLocaleString("en-US")} nodes which exceeds the maximum limit of 500,000.`,
+        },
+      ]);
+    }
     if (call.query.includes("search(")) {
       const q = String(call.variables.q);
       const open = issues.filter((issue) => (issue.state ?? "OPEN") === "OPEN");
@@ -299,6 +333,21 @@ describe("spec trees in a full sync", () => {
     expect(reads.map((call) => (call.variables.ids as string[]).length)).toEqual([1, ...Array(30).fill(1)]);
   });
 
+  it("reads a level of many issues with a sub-issue each in queries GitHub's node limit allows", async () => {
+    const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
+    for (let parent = 2; parent <= 61; parent += 1) {
+      issues.push({ number: parent, parent: 1 });
+      issues.push({ number: parent * 1000, parent });
+    }
+    const calls = gitHubWith(issues);
+
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
+
+    expect(result.items).toHaveLength(121);
+    const reads = calls.filter((call) => call.query.includes("subIssues(") && call.query.includes("body"));
+    expect(reads.map((call) => (call.variables.ids as string[]).length)).toEqual([1, 40, 20]);
+  });
+
   it("fails the sync past the issues it reads, closed ones included", async () => {
     const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
     for (let parent = 2; parent <= 101; parent += 1) {
@@ -460,6 +509,25 @@ describe("the search for the user's own specs", () => {
     expect(queries.map((q) => q.match(/repo:/g)?.length)).toEqual([20, 5]);
   });
 
+  it("reads a spec that two of the searches find only once", async () => {
+    const include = ["acme", ...Array.from({ length: 19 }, (_, index) => `globex/repo-${index}`), "acme/api"].join(",");
+    const calls = gitHubWith([
+      { number: 30, author: "me" },
+      { number: 31, parent: 30 },
+    ]);
+
+    const result = await syncIssues(buildGitHubConfig(pluginConnection({ include })), connection, [], {
+      specTrees: { rules: [{ treeTop: true }] },
+    });
+
+    expect(sourceIds(result.items)).toEqual([30, 31]);
+    expect(authoredQueries(calls)).toHaveLength(2);
+    const reads = calls.flatMap((call) =>
+      Object.keys(call.variables).filter((name) => /^n\d+$/.test(name) && call.variables[name] === 30),
+    );
+    expect(reads).toHaveLength(1);
+  });
+
   it("fails the sync past GitHub search's 1,000 results, as the search for assigned issues does", async () => {
     gitHubWith([], {
       answer: (call) =>
@@ -471,5 +539,66 @@ describe("the search for the user's own specs", () => {
     await expect(
       syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
     ).rejects.toThrow("More than 1,000 open issues you created");
+  });
+});
+
+describe("a sync of named issues, as a refresh or an upload of one item asks", () => {
+  const named = (calls: GraphQLCall[]) => ({
+    searches: calls.filter((call) => call.query.includes("search(")).length,
+    treeReads: calls.filter((call) => call.query.includes("subIssues(") && call.query.includes("body")).length,
+  });
+
+  it("reads only the named issue, someone else's tree item, with its parent and sub-issues as context, and walks no tree", async () => {
+    const calls = gitHubWith([
+      { number: 1, assignee: "me" },
+      { number: 2, parent: 1, assignee: "maya" },
+      { number: 3, parent: 2 },
+      { number: 4, parent: 1 },
+    ]);
+
+    const result = await syncIssues(
+      config,
+      connection,
+      [{ localWorkItemId: "w2", sourceId: "https://github.com/acme/api/issues/2" }],
+      { sourceIds: ["https://github.com/acme/api/issues/2"], specTrees: { rules: [{ treeTop: true }] } },
+    );
+
+    expect(sourceIds(result.items)).toEqual([2]);
+    expect(result.items[0]).toMatchObject({ assignedTo: "maya", parentSourceId: "https://github.com/acme/api/issues/1" });
+    expect(sourceIds(result.contextItems)).toEqual([1, 3]);
+    expect(named(calls)).toEqual({ searches: 0, treeReads: 0 });
+    // One read of the issue, and one of its sub-issues for context.
+    expect(calls).toHaveLength(2);
+  });
+
+  it("takes an issue's external id in its source id's place, as an agent's reference may give it", async () => {
+    gitHubWith([{ number: 7, assignee: "maya", state: "CLOSED" }]);
+
+    const result = await syncIssues(config, connection, [], { sourceIds: ["acme/api#7"] });
+
+    expect(result.items.map((item) => [item.sourceId, item.externalId, item.stateDone])).toEqual([
+      ["https://github.com/acme/api/issues/7", "acme/api#7", true],
+    ]);
+  });
+
+  it("returns nothing for an issue that is gone, so Ajour says the source didn't return it", async () => {
+    gitHubWith([], {
+      answer: (call, answered) => {
+        const data = answered() as Record<string, unknown>;
+        return new PartialAnswer(data, [{ type: "NOT_FOUND", path: ["i0", "issue"], message: "Could not resolve to an Issue." }]);
+      },
+    });
+
+    const result = await syncIssues(config, connection, [], { sourceIds: ["https://github.com/acme/api/issues/9"] });
+
+    expect(result.items).toEqual([]);
+  });
+
+  it("fails rather than answer without the issue when GitHub fails to answer", async () => {
+    gitHubWith([{ number: 9 }], { answer: () => new StatusAnswer(502) });
+
+    await expect(
+      syncIssues(config, connection, [], { sourceIds: ["https://github.com/acme/api/issues/9"] }),
+    ).rejects.toThrow(/status 502/);
   });
 });

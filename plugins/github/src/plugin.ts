@@ -128,9 +128,10 @@ export const getPullRequestVersions: NonNullable<PluginModule["getPullRequestVer
   await readVersions(new GitHubClient(connection.id), request);
 
 /**
- * Issues assigned to you, as backlog items. With `changedSince`, only those
- * that changed after it (les-cabochons/ajour#1073). With `specTrees`, a full
- * sync also brings the whole tree of each spec in scope
+ * Issues assigned to you, as backlog items. With `sourceIds`, only those
+ * issues, as a refresh or an upload of one item asks. With `changedSince`,
+ * only those that changed after it (les-cabochons/ajour#1073). With
+ * `specTrees`, a full sync also brings the whole tree of each spec in scope
  * (les-cabochons/ajour#1076).
  */
 export const syncConnection: NonNullable<PluginModule["syncConnection"]> = async (
@@ -140,6 +141,7 @@ export const syncConnection: NonNullable<PluginModule["syncConnection"]> = async
 ) => {
   const specTrees = readSpecTrees(options?.specTrees);
   return await syncIssues(buildGitHubConfig(connection), connection, workItems, {
+    ...(options?.sourceIds?.length ? { sourceIds: options.sourceIds } : {}),
     changedSince: options?.changedSince,
     ...(specTrees ? { specTrees } : {}),
   });

@@ -31,6 +31,14 @@ const TRACKED_BATCH_SIZE = 20;
  */
 const TREE_BATCH_ISSUES = 100;
 /**
+ * How many issues one query of a spec tree reads the sub-issues of. GitHub
+ * refuses a query that could ask for more than 500,000 nodes, counted from
+ * its `first:` values: each issue asks for up to 100 sub-issues, each with
+ * 100 labels, an assignee and a parent with its assignee, about 10,300
+ * nodes. That allows 48 issues; 40 leaves a margin.
+ */
+const TREE_BATCH_IDS = 40;
+/**
  * How many issues of the spec trees one sync may return: the open ones and
  * the closed ones Ajour tracks. Past it the sync fails rather than return
  * part of a tree, which Ajour would read as items that left the tree and
@@ -538,14 +546,17 @@ export async function syncIssues(
   config: GitHubConfig,
   connection: Pick<ConnectorPluginConnection, "id" | "label" | "tenantLabel">,
   workItems: ConnectorSyncWorkItem[],
-  options: { changedSince?: string; specTrees?: SpecTrees } = {},
+  options: { sourceIds?: string[]; changedSince?: string; specTrees?: SpecTrees } = {},
 ): Promise<ConnectorPluginSyncResult> {
   const client = new GitHubClient(config.connectionId);
-  // A check lists only the user's changed issues: spec trees wait for the
-  // next full sync, and Ajour archives nothing after a check.
-  const { candidates, subIssues: treeSubIssues } = options.changedSince
-    ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
-    : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
+  // A sync of named issues, such as a refresh or an upload of one item,
+  // reads just them, and a check lists only the user's changed issues:
+  // neither walks the spec trees, and Ajour archives nothing after either.
+  const { candidates, subIssues: treeSubIssues } = options.sourceIds
+    ? { candidates: await fetchNamedIssues(client, config, options.sourceIds), subIssues: new Map() }
+    : options.changedSince
+      ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
+      : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
   const features = featuresOf(config.connectionId);
   const items = candidates.map((issue) => toCandidate(connection, issue));
   const itemBytes = serializedBytes(items);
@@ -734,9 +745,10 @@ async function fetchSpecTrees(
 }
 
 /**
- * The ids of a level's issues that have sub-issues, in batches whose
- * sub-issues add up to about `TREE_BATCH_ISSUES`, so no query reads many
- * more issues than a search page does.
+ * The ids of a level's issues that have sub-issues, in batches of up to
+ * `TREE_BATCH_IDS` whose sub-issues add up to about `TREE_BATCH_ISSUES`, so
+ * no query reads many more issues than a search page does, nor passes
+ * GitHub's node limit.
  */
 function treeBatches(level: GitHubIssue[]) {
   const batches: string[][] = [];
@@ -745,7 +757,7 @@ function treeBatches(level: GitHubIssue[]) {
   for (const issue of level) {
     const total = issue.subIssuesSummary?.total ?? 0;
     if (total === 0) continue;
-    if (batch.length > 0 && size + total > TREE_BATCH_ISSUES) {
+    if (batch.length > 0 && (size + total > TREE_BATCH_ISSUES || batch.length === TREE_BATCH_IDS)) {
       batches.push(batch);
       batch = [];
       size = 0;
@@ -832,7 +844,8 @@ async function searchAuthoredIssues(
     }
     if (!done) throw tooMany();
   }
-  return issues;
+  // Searches of an owner and of one of its repositories find the same issues.
+  return [...new Map(issues.map((issue) => [issue.url, issue])).values()];
 }
 
 /**
@@ -847,6 +860,39 @@ async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, si
     repositoryInScope(config, ref.repository),
   );
   return fetchIssues(client, refs, featuresOf(config.connectionId), { skip: "deleted" });
+}
+
+/**
+ * The issues a sync names by source id, whoever has them and whatever their
+ * state, so a refresh or an upload of someone else's tree item finds it.
+ * A source id is an issue's URL, or its external id (`owner/repo#12`), as an
+ * agent's reference may give it. An issue that is gone, or that the token
+ * can't see, is left out, and Ajour says the source didn't return it; any
+ * other failure fails the sync. The first read after the plugin starts finds
+ * out what the server lacks, as the search does.
+ */
+async function fetchNamedIssues(client: GitHubClient, config: GitHubConfig, sourceIds: string[]) {
+  const refs = new Map<string, IssueRef>();
+  for (const sourceId of sourceIds) {
+    const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
+    if (ref) refs.set(`${ref.repository.toLowerCase()}#${ref.number}`, ref);
+  }
+  for (;;) {
+    const features = featuresOf(config.connectionId);
+    try {
+      return await fetchIssues(client, [...refs.values()], features, { skip: "unseen" });
+    } catch (error) {
+      const fewer = featuresWithout(features, error);
+      if (!fewer) throw error;
+      featuresByConnection.set(config.connectionId, fewer);
+    }
+  }
+}
+
+/** Reads an issue's external id, `owner/repo#12`. */
+function parseIssueKey(value: string): IssueRef | null {
+  const match = /^([^/\s#]+)\/([^/\s#]+)#(\d+)$/.exec(value.trim());
+  return match ? { repository: `${match[1]}/${match[2]}`, number: Number(match[3]) } : null;
 }
 
 /** An issue as GitHub's REST API lists it, trimmed to what a check reads. */

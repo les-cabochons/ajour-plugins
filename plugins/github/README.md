@@ -307,7 +307,9 @@ an organization too) in "Only these organizations or repositories". A list
 of more than 20 splits over several searches: GitHub.com takes far longer
 searches, but Enterprise Server documents tighter limits on a search's
 length. "Never these" applies to the results. It then reads the sub-issues a
-level at a time, about a hundred sub-issues per query. A sub-issue in a
+level at a time, about a hundred sub-issues per query and the sub-issues of
+at most 40 issues, which keeps each query inside GitHub's limit of 500,000
+nodes. A sub-issue in a
 repository the connection leaves out stays out with its own sub-issues, and
 the spec's own parent comes as context, never as a backlog item. A closed
 issue of a tree comes only when Ajour already tracks it, so Ajour archives
@@ -328,7 +330,11 @@ the process profile off, the connection does not sync at all
 with nothing archived).
 
 A changed-since check reads no tree: the trees refresh at the next full
-sync, and a check never removes one.
+sync, and a check never removes one. Nor does a sync of named issues, such
+as a refresh or an upload of one item: it reads just those issues, whoever
+has them, with their parent and sub-issues as context. An issue that is gone
+or that the token can't see comes back missing, and Ajour says the source
+didn't return it.
 
 ### Activity
 

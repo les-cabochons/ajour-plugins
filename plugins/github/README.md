@@ -288,6 +288,27 @@ left out. A repository that is gone or that the token can no longer read
 fails the check. Full syncs still run at
 the connection's interval: only they see issues you were unassigned from.
 
+### Spec trees
+
+The manifest declares `specTrees` (les-cabochons/ajour#1076, Ajour's ADR
+0036). With a process profile on, Ajour sends the spec rules of the profiles
+on, per repository, and a full sync also returns the whole tree of each spec
+in scope as backlog items, whoever has its issues. A spec is in scope when it
+is open, in a repository the connection reads, and it is assigned to you, is
+the spec of an issue assigned to you (the nearest issue up its parents that
+is a spec), or was created by you. The plugin walks up the parents of your
+issues, searches `author:@me` for your open issues, narrowed to the specs'
+labels when every rule is a label rule, then reads the sub-issues a level at
+a time, ten parents per query. A sub-issue in a repository the connection
+leaves out stays out with its own sub-issues, and the spec's own parent comes
+as context, never as a backlog item. A closed issue of a tree comes only when
+Ajour already tracks it, so Ajour archives it as done. Past 2,000 issues in
+the trees, or a result too large for Ajour, the sync fails rather than send
+part of a tree, which Ajour would read as issues that left it. Past 1,000
+open issues you created, the oldest are left out of the search. A
+changed-since check reads no tree: the trees refresh at the next full sync,
+and a check never removes one.
+
 ### Activity
 
 The manifest declares `activity`, so Ajour's backlog peek lists an issue's
@@ -390,8 +411,9 @@ connection's **Process** section, in order, with overrides per repository.
   or another ticket with an agent, because the kind decides.
 
 Both count Open as not started, Closed as done and Closed as not planned as
-dropped. Labels, sub-issues and the writes these profiles describe arrive in
-later plugin versions; until then the profiles only shape what Ajour shows.
+dropped. With either on, a full sync brings each spec's whole tree (see Spec
+trees). The writes these profiles describe arrive in later plugin versions;
+until then the profiles only shape what Ajour shows.
 
 ## Requirements
 

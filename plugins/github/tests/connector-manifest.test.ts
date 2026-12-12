@@ -65,7 +65,16 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
-  it("declares issues as a connector with settle, written descriptions and titles, labels, comments, activity and changed since, and pull requests as a code host", () => {
+  it("declares that a full sync brings spec trees, and rejects a flag that isn't an object (ajour#1076)", () => {
+    expect(validManifest.capabilities.connector.specTrees).toEqual({});
+    for (const specTrees of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.specTrees = specTrees;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/specTrees/);
+    }
+  });
+
+  it("declares issues as a connector with settle, written descriptions and titles, labels, comments, activity, changed since and spec trees, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
     expect(flags).toEqual({
@@ -80,6 +89,8 @@ describe("connector manifest packaging contract", () => {
       // An issue's creation, state and assignee changes (ajour#1086).
       activity: {},
       changedSince: {},
+      // A spec's whole tree joins with a profile on (ajour#1076).
+      specTrees: {},
     });
     expect(rest).toEqual({ codeHost: {} });
   });

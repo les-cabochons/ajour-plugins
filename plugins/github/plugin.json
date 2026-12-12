@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -9,7 +9,77 @@
   "capabilities": {
     "connector": {
       "settle": true,
-      "description": { "write": true, "maxLength": 65536 }
+      "description": { "write": true, "maxLength": 65536 },
+      "processProfiles": [
+        {
+          "id": "matt-pocock-skills",
+          "name": "Matt Pocock skills",
+          "description": "A spec from /to-spec is the top issue of a tree of sub-issues, and /to-tickets makes its backlog items. The triage labels say who has each one.",
+          "spec": { "treeTop": true },
+          "with": [
+            { "when": { "labels": ["ready-for-human"] }, "with": "you" },
+            { "when": { "labels": ["needs-info"] }, "with": "someoneElse" },
+            { "when": { "labels": ["ready-for-agent"] }, "with": "agent" },
+            { "when": { "assignee": "agent" }, "with": "agent" }
+          ],
+          "withChanges": {
+            "you": {
+              "addLabels": ["ready-for-human"],
+              "removeLabels": ["ready-for-agent"],
+              "assignee": "me"
+            },
+            "agent": {
+              "addLabels": ["ready-for-agent"],
+              "removeLabels": ["ready-for-human"]
+            },
+            "nobody": { "removeLabels": ["ready-for-agent", "ready-for-human"] }
+          },
+          "reasonMarker": "Needs you:",
+          "stateBuckets": {
+            "Open": "notStarted",
+            "Closed": "done",
+            "Closed as not planned": "dropped"
+          },
+          "createAs": {
+            "spec": { "labels": ["ready-for-agent"] },
+            "item": { "labels": ["ready-for-agent"] }
+          },
+          "handoffPrompts": {
+            "spec": "/implement-spec {{item.url}}",
+            "item": "/implement {{item.url}}"
+          }
+        },
+        {
+          "id": "wayfinder",
+          "name": "Wayfinder",
+          "description": "A map is an issue labelled wayfinder:map, and its tickets are sub-issues. Claimed grilling and prototype tickets are yours; research is an agent's.",
+          "spec": { "labels": ["wayfinder:map"], "showAs": "Map" },
+          "with": [
+            {
+              "when": {
+                "labels": ["wayfinder:grilling", "wayfinder:prototype"],
+                "assignee": "me"
+              },
+              "with": "you"
+            },
+            { "when": { "labels": ["wayfinder:research"] }, "with": "agent" }
+          ],
+          "withChanges": {
+            "you": { "assignee": "me" },
+            "agent": {},
+            "nobody": { "assignee": "unassigned" }
+          },
+          "stateBuckets": {
+            "Open": "notStarted",
+            "Closed": "done",
+            "Closed as not planned": "dropped"
+          },
+          "createAs": {
+            "spec": { "labels": ["wayfinder:map"] },
+            "item": { "labels": ["wayfinder:task"] }
+          }
+        }
+      ]
     },
     "codeHost": {}
   },

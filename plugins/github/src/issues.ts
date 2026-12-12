@@ -30,14 +30,21 @@ const TRACKED_BATCH_SIZE = 20;
  * parent with more goes alone. GitHub allows 100 sub-issues per issue.
  */
 const TREE_BATCH_ISSUES = 100;
-/**
- * How many issues one query of a spec tree reads the sub-issues of. GitHub
- * refuses a query that could ask for more than 500,000 nodes, counted from
- * its `first:` values: each issue asks for up to 100 sub-issues, each with
- * 100 labels, an assignee and a parent with its assignee, about 10,300
- * nodes. That allows 48 issues; 40 leaves a margin.
- */
+/** At most how many issues one query of a spec tree reads the sub-issues of. */
 const TREE_BATCH_IDS = 40;
+/**
+ * How many nodes one query of a spec tree may ask for. GitHub refuses a
+ * query that could ask for more than 500,000, counted from its `first:`
+ * values; this leaves a margin.
+ */
+const TREE_QUERY_NODES = 400_000;
+/**
+ * How many labels a read of an issue takes, whichever read it is, so an
+ * item and a spec rule see the same labels however the issue came. Pull
+ * requests take as many. A label past them is left out, as GitHub's own
+ * lists cut long label lists short.
+ */
+const ISSUE_LABELS = 20;
 /**
  * How many issues of the spec trees one sync may return: the open ones and
  * the closed ones Ajour tracks. Past it the sync fails rather than return
@@ -113,7 +120,7 @@ const ISSUE_FIELDS = `
   id number url title body state stateReason
   repository { nameWithOwner }
   assignees(first: 1) { nodes { login name } }
-  labels(first: 100) { nodes { name color } }
+  labels(first: ${ISSUE_LABELS}) { nodes { name color } }
 `;
 
 const RELATED_FIELDS = `
@@ -636,13 +643,24 @@ function specFacts(issue: SpecCandidate): SpecFacts {
 
 /**
  * The sub-issues of each issue, read with the sync fields, so each can be a
- * candidate. GitHub allows 100 sub-issues per issue, so one page holds them
- * all and no tree is cut short.
+ * candidate. `first` is at least the most sub-issues an issue of the batch
+ * has, so one page holds them all and no tree is cut short. GitHub charges a
+ * query as if each list came full, so asking for no more than that keeps a
+ * tree of small parents cheap.
  */
-function treeQuery(features: IssueFeatures) {
+function treeQuery(features: IssueFeatures, first: number) {
   return `query($ids: [ID!]!) {
-  nodes(ids: $ids) { ... on Issue { id subIssues(first: 100) { nodes { ${syncFields(features)} } } } }
+  nodes(ids: $ids) { ... on Issue { id subIssues(first: ${first}) { nodes { ${syncFields(features)} } } } }
 }`;
+}
+
+/**
+ * The nodes GitHub counts for each sub-issue a tree query asks for: the
+ * sub-issue, plus the `first:` of each list its fields read. None of those
+ * lists sits inside another, so their `first:` values add up.
+ */
+function nodesPerSubIssue(features: IssueFeatures) {
+  return 1 + [...syncFields(features).matchAll(/first:\s*(\d+)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
 }
 
 /**
@@ -712,10 +730,10 @@ async function fetchSpecTrees(
   let level = [...specs.values()];
   while (level.length > 0) {
     const next: GitHubIssue[] = [];
-    for (const batch of treeBatches(level)) {
+    for (const batch of treeBatches(level, nodesPerSubIssue(features))) {
       const data = await client.query<{
         nodes: ({ id: string; subIssues: { nodes: (GitHubIssue | null)[] } } | null)[];
-      }>(treeQuery(features), { ids: batch });
+      }>(treeQuery(features, batch.first), { ids: batch.ids });
       for (const node of data.nodes) {
         // A sub-issue the token cannot see comes back as null.
         if (!node?.subIssues) continue;
@@ -745,27 +763,38 @@ async function fetchSpecTrees(
 }
 
 /**
- * The ids of a level's issues that have sub-issues, in batches of up to
- * `TREE_BATCH_IDS` whose sub-issues add up to about `TREE_BATCH_ISSUES`, so
- * no query reads many more issues than a search page does, nor passes
- * GitHub's node limit.
+ * The ids of a level's issues that have sub-issues, in batches whose
+ * sub-issues add up to about `TREE_BATCH_ISSUES`, so no query reads many
+ * more issues than a search page does. Each batch asks for as many
+ * sub-issues per issue as its largest issue has (`first`, 1 to 100), and
+ * holds at most `TREE_BATCH_IDS` issues and as many as keep the nodes its
+ * `first` asks for within `TREE_QUERY_NODES`, so no query passes GitHub's
+ * node limit.
  */
-function treeBatches(level: GitHubIssue[]) {
-  const batches: string[][] = [];
-  let batch: string[] = [];
+function treeBatches(level: GitHubIssue[], nodesPerSubIssue: number) {
+  const batches: { ids: string[]; first: number }[] = [];
+  let batch: { ids: string[]; first: number } = { ids: [], first: 1 };
   let size = 0;
+  const nodes = (ids: number, first: number) => ids * (1 + first * nodesPerSubIssue);
   for (const issue of level) {
     const total = issue.subIssuesSummary?.total ?? 0;
     if (total === 0) continue;
-    if (batch.length > 0 && (size + total > TREE_BATCH_ISSUES || batch.length === TREE_BATCH_IDS)) {
+    const first = Math.min(100, Math.max(batch.first, total));
+    if (
+      batch.ids.length > 0 &&
+      (size + total > TREE_BATCH_ISSUES ||
+        batch.ids.length === TREE_BATCH_IDS ||
+        nodes(batch.ids.length + 1, first) > TREE_QUERY_NODES)
+    ) {
       batches.push(batch);
-      batch = [];
+      batch = { ids: [], first: 1 };
       size = 0;
     }
-    batch.push(issue.id);
+    batch.ids.push(issue.id);
+    batch.first = Math.min(100, Math.max(batch.first, total));
     size += total;
   }
-  if (batch.length > 0) batches.push(batch);
+  if (batch.ids.length > 0) batches.push(batch);
   return batches;
 }
 
@@ -777,7 +806,7 @@ function specSearchQuery(features: IssueFeatures) {
   search(type: ISSUE, query: $q, first: ${SPEC_SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { ... on Issue { id url state repository { nameWithOwner } labels(first: 100) { nodes { name color } } ${typeField(features)} parent { url } subIssuesSummary { total } } }
+    nodes { ... on Issue { id url state repository { nameWithOwner } labels(first: ${ISSUE_LABELS}) { nodes { name color } } ${typeField(features)} parent { url } subIssuesSummary { total } } }
   }
 }`;
 }
@@ -865,6 +894,8 @@ async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, si
 /**
  * The issues a sync names by source id, whoever has them and whatever their
  * state, so a refresh or an upload of someone else's tree item finds it.
+ * Only issues of repositories the connection keeps to (Only these and Never
+ * these) are read; one it leaves out is left out as one that is gone is.
  * A source id is an issue's URL, or its external id (`owner/repo#12`), as an
  * agent's reference may give it. An issue that is gone, or that the token
  * can't see, is left out, and Ajour says the source didn't return it; any
@@ -875,8 +906,9 @@ async function fetchNamedIssues(client: GitHubClient, config: GitHubConfig, sour
   const refs = new Map<string, IssueRef>();
   for (const sourceId of sourceIds) {
     const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
-    if (ref) refs.set(`${ref.repository.toLowerCase()}#${ref.number}`, ref);
+    if (ref && repositoryInScope(config, ref.repository)) refs.set(`${ref.repository.toLowerCase()}#${ref.number}`, ref);
   }
+  if (refs.size === 0) return [];
   for (;;) {
     const features = featuresOf(config.connectionId);
     try {

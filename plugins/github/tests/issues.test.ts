@@ -144,7 +144,7 @@ describe("syncIssues", () => {
       { localWorkItemId: "w3", sourceId: "https://github.com/acme/api/issues/3" },
     ]);
 
-    expect(calls[0]?.query).toContain("labels(first: 100) { nodes { name color } }");
+    expect(calls[0]?.query).toContain("labels(first: 20) { nodes { name color } }");
     expect(result.items.map((item) => [item.sourceId, item.labels])).toEqual([
       [
         "https://github.com/acme/api/issues/1",

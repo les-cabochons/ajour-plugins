@@ -266,9 +266,11 @@ doesn't exist on type 'Issue'".
 ### Labels
 
 The manifest declares `labels`, so each issue comes with its labels, the
-first 100, with their colors, closed issues included
+first 20, with their colors, closed issues included
 (les-cabochons/ajour#1072). It reads them with the issue, so no extra call
-or permission is needed.
+or permission is needed. Every read of an issue takes the same 20, as pull
+requests do, so an item and a spec rule see the same labels whichever read
+brought the issue; a spec label past the first 20 is not seen.
 
 ### Changed since
 
@@ -308,8 +310,13 @@ of more than 20 splits over several searches: GitHub.com takes far longer
 searches, but Enterprise Server documents tighter limits on a search's
 length. "Never these" applies to the results. It then reads the sub-issues a
 level at a time, about a hundred sub-issues per query and the sub-issues of
-at most 40 issues, which keeps each query inside GitHub's limit of 500,000
-nodes. A sub-issue in a
+at most 40 issues. Each query asks for as many sub-issues per issue as the
+most any of its issues has, since GitHub charges the rate limit as if every
+list came full, and holds as many issues as keep it inside GitHub's limit of
+500,000 nodes, counted from what it asks for. A query of 40 parents asking
+for 100 sub-issues each costs about 120 points; asking for what they have
+brings a tree of 500 issues to about 15 to 30 points per full sync, of the
+token's 5,000 an hour that Deck's pull request syncs also use. A sub-issue in a
 repository the connection leaves out stays out with its own sub-issues, and
 the spec's own parent comes as context, never as a backlog item. A closed
 issue of a tree comes only when Ajour already tracks it, so Ajour archives
@@ -332,9 +339,12 @@ with nothing archived).
 A changed-since check reads no tree: the trees refresh at the next full
 sync, and a check never removes one. Nor does a sync of named issues, such
 as a refresh or an upload of one item: it reads just those issues, whoever
-has them, with their parent and sub-issues as context. An issue that is gone
-or that the token can't see comes back missing, and Ajour says the source
-didn't return it.
+has them, with their parent and sub-issues as context, so it finds any issue
+the token can see in the repositories the connection reads, within "Only
+these" and "Never these". An issue that is gone, that the token can't see,
+or in a repository the connection leaves out comes back missing, and Ajour
+says the source didn't return it. An issue found this way that is neither
+yours nor in a spec tree leaves Backlog at the next full sync.
 
 ### Activity
 

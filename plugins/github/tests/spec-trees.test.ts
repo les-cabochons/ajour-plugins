@@ -348,6 +348,25 @@ describe("spec trees in a full sync", () => {
     expect(reads.map((call) => (call.variables.ids as string[]).length)).toEqual([1, 40, 20]);
   });
 
+  it("asks for as many sub-issues as a batch's largest parent has, so a tree of small parents costs little of the rate limit", async () => {
+    const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
+    for (let parent = 2; parent <= 4; parent += 1) {
+      issues.push({ number: parent, parent: 1 });
+      issues.push({ number: parent * 1000, parent }, { number: parent * 1000 + 1, parent });
+    }
+    issues.push({ number: 4002, parent: 4 });
+    const calls = gitHubWith(issues);
+
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
+
+    expect(result.items).toHaveLength(11);
+    const reads = calls.filter((call) => call.query.includes("subIssues(") && call.query.includes("body"));
+    expect(reads.map((call) => /subIssues\(first: (\d+)\)/.exec(call.query)?.[1])).toEqual(["3", "3"]);
+    expect(reads.map((call) => (call.variables.ids as string[]).length)).toEqual([1, 3]);
+    // A spec rule and an item read the same labels whichever read brings the issue.
+    for (const read of reads) expect(read.query).toContain("labels(first: 20)");
+  });
+
   it("fails the sync past the issues it reads, closed ones included", async () => {
     const issues: FakeIssue[] = [{ number: 1, assignee: "me" }];
     for (let parent = 2; parent <= 101; parent += 1) {
@@ -592,6 +611,30 @@ describe("a sync of named issues, as a refresh or an upload of one item asks", (
     const result = await syncIssues(config, connection, [], { sourceIds: ["https://github.com/acme/api/issues/9"] });
 
     expect(result.items).toEqual([]);
+  });
+
+  it("keeps to Only these and Never these, as a full sync does, and reads nothing for an issue they leave out", async () => {
+    const calls = gitHubWith([
+      { number: 4, repository: "acme/legacy", assignee: "maya" },
+      { number: 5, repository: "acme/legacy" },
+      { number: 7, assignee: "maya" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], {
+      sourceIds: ["acme/legacy#4", "https://github.com/acme/legacy/issues/5", "acme/api#7"],
+    });
+
+    expect(result.items.map((item) => item.externalId)).toEqual(["acme/api#7"]);
+    expect(calls.flatMap((call) => Object.values(call.variables))).not.toContain("legacy");
+  });
+
+  it("reads nothing when every named issue is out of the connection's reach", async () => {
+    const calls = gitHubWith([{ number: 4, repository: "acme/legacy" }]);
+
+    const result = await syncIssues(config, connection, [], { sourceIds: ["acme/legacy#4"] });
+
+    expect(result).toMatchObject({ items: [], contextItems: [] });
+    expect(calls).toHaveLength(0);
   });
 
   it("fails rather than answer without the issue when GitHub fails to answer", async () => {

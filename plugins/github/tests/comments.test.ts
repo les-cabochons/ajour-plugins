@@ -167,6 +167,81 @@ describe("listItemComments", () => {
     await expect(postItemComment(connection, { sourceId, body: "Thanks." })).rejects.toThrow(message);
   });
 
+  it("asks for no more comments in a page than the broker's answer limit can hold", async () => {
+    const { calls } = stubGitHub(() => ({
+      viewer: VIEWER,
+      repository: { issue: { comments: { totalCount: 0, pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] } } },
+    }));
+
+    await listItemComments(connection, { sourceId: ISSUE_URL, limit: 50 });
+
+    // 20 comments of GitHub's longest text, 65,536 characters, stay under 8 MB.
+    expect(calls[0]!.variables).toMatchObject({ last: 20 });
+  });
+
+  it("asks again for fewer comments when the broker refuses an answer over its size limit, and pages on from there", async () => {
+    const tooLarge = () =>
+      Object.assign(new Error("The answer is larger than 8 MB."), { name: "AjourRequestError", code: "limit" });
+    const { calls } = stubGitHub((call) => {
+      if ((call.variables.last as number) > 5) throw tooLarge();
+      return {
+        viewer: VIEWER,
+        repository: {
+          issue: {
+            comments: {
+              totalCount: 40,
+              pageInfo: { hasPreviousPage: true, startCursor: "Y3Vyc29yOnYyOpHOAAAF" },
+              nodes: [issueComment({ id: "IC_36" }), issueComment({ id: "IC_37" })],
+            },
+          },
+        },
+      };
+    });
+
+    const result = await listItemComments(connection, { sourceId: ISSUE_URL, limit: 50 });
+
+    expect(calls.map((call) => call.variables.last)).toEqual([20, 10, 5]);
+    expect(calls.every((call) => call.variables.before === null)).toBe(true);
+    // The earlier page starts where this smaller one did.
+    expect(result.earlierCursor).toBe("Y3Vyc29yOnYyOpHOAAAF");
+    expect(result.total).toBe(40);
+    expect(result.comments.map((comment) => comment.id)).toEqual(["IC_36", "IC_37"]);
+  });
+
+  it("keeps the cursor when it asks again for fewer comments", async () => {
+    const { calls } = stubGitHub((call) => {
+      if ((call.variables.last as number) > 10) {
+        throw Object.assign(new Error("The answer is larger than 8 MB."), { name: "AjourRequestError", code: "limit" });
+      }
+      return {
+        viewer: VIEWER,
+        repository: {
+          issue: {
+            comments: { totalCount: 9, pageInfo: { hasPreviousPage: false, startCursor: "c0" }, nodes: [issueComment({})] },
+          },
+        },
+      };
+    });
+
+    await listItemComments(connection, { sourceId: ISSUE_URL, limit: 20, cursor: "Y3Vyc29yOnYyOpHOAAAB" });
+
+    expect(calls.map((call) => [call.variables.last, call.variables.before])).toEqual([
+      [20, "Y3Vyc29yOnYyOpHOAAAB"],
+      [10, "Y3Vyc29yOnYyOpHOAAAB"],
+    ]);
+  });
+
+  it("says one comment is too large to load when even a single one is over the limit", async () => {
+    const { calls } = stubGitHub(() => {
+      throw Object.assign(new Error("The answer is larger than 8 MB."), { name: "AjourRequestError", code: "limit" });
+    });
+
+    await expect(listItemComments(connection, { sourceId: ISSUE_URL, limit: 3 })).rejects.toThrow(
+      "GitHub's answer is too large to read: a comment on this issue is bigger than Ajour can load.",
+    );
+    expect(calls.map((call) => call.variables.last)).toEqual([3, 2, 1]);
+  });
+
   it("keeps GitHub's words for any other refusal", async () => {
     stubGitHub(() => new Error("API rate limit exceeded for user ID 1."));
 
@@ -191,7 +266,7 @@ describe("postItemComment", () => {
         : { repository: { issue: { id: "I_kwDOAbc7" } } },
     );
 
-    const result = await postItemComment(connection, { sourceId: ISSUE_URL, body: `  ${body}\n` });
+    const result = await postItemComment(connection, { sourceId: ISSUE_URL, body });
 
     expect(result).toEqual({
       comment: {
@@ -207,6 +282,26 @@ describe("postItemComment", () => {
     ]);
     // Issue writes need no access choice: the connection has none turned on.
     expect(requests.map((request) => request.label)).toEqual(["POST graphql /graphql", "POST graphql /graphql"]);
+  });
+
+  it("posts the comment as written, keeping the indentation Markdown reads as a code block", async () => {
+    const body = "    const limit = 100;\n    run(limit);\n\nThat is the change.\n";
+    const { calls } = stubGitHub((call) =>
+      call.query.includes("addComment")
+        ? { addComment: { commentEdge: { node: issueComment({ id: "IC_9", body }) } } }
+        : { repository: { issue: { id: "I_kwDOAbc7" } } },
+    );
+
+    await postItemComment(connection, { sourceId: ISSUE_URL, body });
+
+    expect(calls[1]!.variables).toEqual({ subjectId: "I_kwDOAbc7", body });
+  });
+
+  it.each(["", "   ", " \n\t \n"])("refuses a blank comment (%j), and sends nothing", async (body) => {
+    const { calls } = stubGitHub(() => ({}));
+
+    await expect(postItemComment(connection, { sourceId: ISSUE_URL, body })).rejects.toThrow("A comment needs some text.");
+    expect(calls).toEqual([]);
   });
 
   it("refuses a comment GitHub would refuse as too long, and sends nothing", async () => {

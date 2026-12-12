@@ -66,6 +66,13 @@ const ADD_COMMENT_MUTATION = `mutation($subjectId: ID!, $body: String!) {
   addComment(input: { subjectId: $subjectId, body: $body }) { commentEdge { node { ${COMMENT_FIELDS} } } }
 }`;
 
+/**
+ * The most comments one request asks for. The broker refuses an answer over
+ * 8 MB, and a comment holds up to 65,536 characters (GitHub's limit), which
+ * JSON can spend 4 to 6 bytes each on: 20 of the longest stay under it.
+ */
+const MAX_PAGE_SIZE = 20;
+
 /** A person's id is their login, which comment authors and the viewer share. */
 function person(actor: GitHubActor | null): BacklogPerson {
   const user = toUser(actor);
@@ -97,6 +104,25 @@ function toBacklogComment(node: IssueCommentNode): BacklogComment {
   };
 }
 
+interface CommentsAnswer {
+  viewer: GitHubActor;
+  repository: {
+    issue: {
+      comments: {
+        totalCount: number;
+        pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
+        nodes: IssueCommentNode[];
+      };
+    } | null;
+  } | null;
+}
+
+/** The broker refused an answer over its size limit (8 MB). */
+function isOverBrokerLimit(error: unknown): boolean {
+  const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
+  return cause?.code === "limit";
+}
+
 /** A page of the issue's comments: the newest `limit` before the cursor, oldest first. */
 export async function listIssueComments(
   config: GitHubConfig,
@@ -104,18 +130,28 @@ export async function listIssueComments(
 ): Promise<BacklogListItemCommentsResult> {
   const ref = requireIssueRef(config, request.sourceId);
   const [owner, name] = splitRepository(ref.repository);
-  const data = await new GitHubClient(config.connectionId).queryAllowingMissing<{
-    viewer: GitHubActor;
-    repository: {
-      issue: {
-        comments: {
-          totalCount: number;
-          pageInfo: { hasPreviousPage: boolean; startCursor: string | null };
-          nodes: IssueCommentNode[];
-        };
-      } | null;
-    } | null;
-  }>(COMMENTS_QUERY, { owner, name, number: ref.number, last: request.limit, before: request.cursor ?? null });
+  const client = new GitHubClient(config.connectionId);
+  let last = Math.max(1, Math.min(request.limit, MAX_PAGE_SIZE));
+  let data: CommentsAnswer;
+  for (;;) {
+    try {
+      data = await client.queryAllowingMissing<CommentsAnswer>(COMMENTS_QUERY, {
+        owner,
+        name,
+        number: ref.number,
+        last,
+        before: request.cursor ?? null,
+      });
+      break;
+    } catch (error) {
+      if (!isOverBrokerLimit(error)) throw error;
+      // A smaller page ends where the larger one would have, so the earlier cursor still follows it.
+      if (last === 1) {
+        throw new Error("GitHub's answer is too large to read: a comment on this issue is bigger than Ajour can load.");
+      }
+      last = Math.ceil(last / 2);
+    }
+  }
   const comments = data.repository?.issue?.comments;
   if (!comments) throw noSuchIssue(ref);
   return {
@@ -140,8 +176,9 @@ export async function postIssueComment(
   request: BacklogPostItemCommentRequest,
 ): Promise<BacklogPostItemCommentResult> {
   const ref = requireIssueRef(config, request.sourceId);
-  const body = request.body.trim();
-  if (!body) {
+  // Leading spaces make a Markdown code block: the text goes as written, and only a blank one is refused.
+  const body = request.body;
+  if (!body.trim()) {
     throw new Error("A comment needs some text.");
   }
   const length = bodyLength(body);

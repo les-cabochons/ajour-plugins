@@ -9,13 +9,7 @@ import type {
   ConnectorSyncWorkItem,
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
-import {
-  GitHubClient,
-  nextCursor,
-  splitRepository,
-  toLabels,
-  type PageInfo,
-} from "./github.ts";
+import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } from "./github.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -82,10 +76,7 @@ export interface IssueRef {
 }
 
 /** Reads an issue URL of the connection's GitHub instance. */
-export function parseIssueUrl(
-  config: GitHubConfig,
-  sourceId: string,
-): IssueRef | null {
+export function parseIssueUrl(config: GitHubConfig, sourceId: string): IssueRef | null {
   let url: URL;
   try {
     url = new URL(sourceId);
@@ -99,8 +90,7 @@ export function parseIssueUrl(
 }
 
 function stateOf(issue: GitHubIssue) {
-  if (issue.state === "OPEN")
-    return { state: OPEN, stateCategory: "Open", stateDone: false };
+  if (issue.state === "OPEN") return { state: OPEN, stateCategory: "Open", stateDone: false };
   return {
     state: issue.stateReason === "NOT_PLANNED" ? CLOSED_NOT_PLANNED : CLOSED,
     stateCategory: "Closed",
@@ -110,9 +100,7 @@ function stateOf(issue: GitHubIssue) {
 
 function clamp(value: string, max: number) {
   const trimmed = value.trim();
-  return trimmed.length <= max
-    ? trimmed
-    : `${trimmed.slice(0, max - 3).trimEnd()}...`;
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 3).trimEnd()}...`;
 }
 
 export function toCandidate(
@@ -121,9 +109,7 @@ export function toCandidate(
 ): ConnectorImportCandidateInput {
   const repository = issue.repository.nameWithOwner;
   const note = clamp(issue.body ?? "", MAX_NOTE_LENGTH);
-  const assignees = issue.assignees.nodes
-    .map((assignee) => assignee.login)
-    .join(", ");
+  const assignees = issue.assignees.nodes.map((assignee) => assignee.login).join(", ");
   const { state, stateCategory, stateDone } = stateOf(issue);
   return {
     source: "github",
@@ -160,24 +146,17 @@ async function searchAssignedIssues(client: GitHubClient) {
         pageInfo: PageInfo;
         nodes: (GitHubIssue | Record<string, never>)[];
       };
-    } = await client.query(SEARCH_QUERY, {
-      q: "is:issue is:open assignee:@me archived:false",
-      after,
-    });
+    } = await client.query(SEARCH_QUERY, { q: "is:issue is:open assignee:@me archived:false", after });
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
       );
     }
-    issues.push(
-      ...data.search.nodes.filter((node): node is GitHubIssue => "id" in node),
-    );
+    issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
     if (!after) return issues;
   }
-  throw new Error(
-    "GitHub search still has more results at its 1,000-result limit. The sync was not applied.",
-  );
+  throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
 
 async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
@@ -191,25 +170,17 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[]) {
       variables[`o${index}`] = owner;
       variables[`r${index}`] = name;
       variables[`n${index}`] = ref.number;
-      declarations.push(
-        `$o${index}: String!`,
-        `$r${index}: String!`,
-        `$n${index}: Int!`,
-      );
+      declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
       return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${ISSUE_FIELDS} } }`;
     });
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
-      data = await client.query(
-        `query(${declarations.join(", ")}) { ${selections.join("\n")} }`,
-        variables,
-      );
+      data = await client.query(`query(${declarations.join(", ")}) { ${selections.join("\n")} }`, variables);
     } catch {
       // A repository the token can no longer see fails the whole batch.
       // Retry one at a time so the others still report.
       if (batch.length > 1) {
-        for (const ref of batch)
-          issues.push(...(await fetchIssues(client, [ref])));
+        for (const ref of batch) issues.push(...(await fetchIssues(client, [ref])));
       }
       continue;
     }
@@ -235,34 +206,23 @@ export async function syncIssues(
   if (options.changedSince) {
     // A check: only what changed, closed issues included, so Ajour archives
     // them. Issues that left the list wait for the next full sync.
-    const changed = (
-      await listChangedIssues(client, config.connectionId, options.changedSince)
-    ).filter((issue) =>
+    const changed = (await listChangedIssues(client, config.connectionId, options.changedSince)).filter((issue) =>
       repositoryInScope(config, issue.repository.nameWithOwner),
     );
-    return {
-      items: changed.map((issue) => toCandidate(connection, issue)),
-      workItemUpdates: [],
-    };
+    return { items: changed.map((issue) => toCandidate(connection, issue)), workItemUpdates: [] };
   }
   const assigned = (await searchAssignedIssues(client)).filter((issue) =>
     repositoryInScope(config, issue.repository.nameWithOwner),
   );
   const found = new Set(assigned.map((issue) => issue.url));
   const missing = workItems.flatMap((workItem) => {
-    const ref = found.has(workItem.sourceId)
-      ? null
-      : parseIssueUrl(config, workItem.sourceId);
+    const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
     return ref ? [ref] : [];
   });
-  const closed = (await fetchIssues(client, missing)).filter(
-    (issue) => issue.state === "CLOSED",
-  );
+  const closed = (await fetchIssues(client, missing)).filter((issue) => issue.state === "CLOSED");
 
   return {
-    items: [...assigned, ...closed].map((issue) =>
-      toCandidate(connection, issue),
-    ),
+    items: [...assigned, ...closed].map((issue) => toCandidate(connection, issue)),
     workItemUpdates: [],
   };
 }
@@ -290,20 +250,12 @@ function fromRest(issue: RestIssue): GitHubIssue {
     title: issue.title,
     body: issue.body ?? "",
     state: issue.state === "open" ? "OPEN" : "CLOSED",
-    stateReason: issue.state_reason
-      ? (issue.state_reason.toUpperCase() as GitHubIssue["stateReason"])
-      : null,
+    stateReason: issue.state_reason ? (issue.state_reason.toUpperCase() as GitHubIssue["stateReason"]) : null,
     repository: { nameWithOwner: issue.repository?.full_name ?? "" },
-    assignees: {
-      nodes: (issue.assignees ?? []).map((assignee) => ({
-        login: assignee.login,
-      })),
-    },
+    assignees: { nodes: (issue.assignees ?? []).map((assignee) => ({ login: assignee.login })) },
     labels: {
       nodes: (issue.labels ?? []).map((label) =>
-        typeof label === "string"
-          ? { name: label, color: "" }
-          : { name: label.name ?? "", color: label.color ?? "" },
+        typeof label === "string" ? { name: label, color: "" } : { name: label.name ?? "", color: label.color ?? "" },
       ),
     },
   };
@@ -315,10 +267,7 @@ function fromRest(issue: RestIssue): GitHubIssue {
  * time sends the ETag, and a 304 answers these issues again. A worker that
  * restarts asks again in full.
  */
-const changedIssues = new Map<
-  string,
-  { since: string; etag: string; issues: GitHubIssue[] }
->();
+const changedIssues = new Map<string, { since: string; etag: string; issues: GitHubIssue[] }>();
 
 /** Forgets the cached changed-since answers, as a restarted worker would. */
 export function forgetChangedIssues() {
@@ -329,11 +278,7 @@ export function forgetChangedIssues() {
  * The issues assigned to the viewer that changed at or after `since`, open
  * or closed, pull requests left out (les-cabochons/ajour#1073).
  */
-async function listChangedIssues(
-  client: GitHubClient,
-  connectionId: string,
-  since: string,
-) {
+async function listChangedIssues(client: GitHubClient, connectionId: string, since: string) {
   const cached = changedIssues.get(connectionId);
   const known = cached?.since === since ? cached : undefined;
   const issues: GitHubIssue[] = [];
@@ -342,29 +287,16 @@ async function listChangedIssues(
     const answer = await client.restIfChanged<RestIssue[]>(
       "/issues",
       // Newest change first, so any change alters the first page and its ETag.
-      {
-        filter: "assigned",
-        state: "all",
-        since,
-        sort: "updated",
-        direction: "desc",
-        per_page: CHANGED_PAGE_SIZE,
-        page,
-      },
+      { filter: "assigned", state: "all", since, sort: "updated", direction: "desc", per_page: CHANGED_PAGE_SIZE, page },
       page === 1 ? known?.etag : undefined,
     );
     if (answer.unchanged) return known?.issues ?? [];
     if (page === 1) firstEtag = answer.etag;
     // As the full sync's search, no pull request and no archived repository.
-    issues.push(
-      ...answer.value
-        .filter((issue) => !issue.pull_request && !issue.repository?.archived)
-        .map(fromRest),
-    );
+    issues.push(...answer.value.filter((issue) => !issue.pull_request && !issue.repository?.archived).map(fromRest));
     if (answer.value.length < CHANGED_PAGE_SIZE) break;
   }
-  if (firstEtag)
-    changedIssues.set(connectionId, { since, etag: firstEtag, issues });
+  if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, issues });
   else changedIssues.delete(connectionId);
   return issues;
 }
@@ -372,34 +304,24 @@ async function listChangedIssues(
 export function requireIssueRef(config: GitHubConfig, sourceId: string) {
   const ref = parseIssueUrl(config, sourceId);
   if (!ref) {
-    throw new Error(
-      "This item is not an issue of the connection's GitHub instance.",
-    );
+    throw new Error("This item is not an issue of the connection's GitHub instance.");
   }
   return ref;
 }
 
 async function fetchIssue(client: GitHubClient, ref: IssueRef) {
   const [owner, name] = splitRepository(ref.repository);
-  const data = await client.query<{
-    repository: { issue: GitHubIssue | null } | null;
-  }>(ISSUE_QUERY, {
+  const data = await client.query<{ repository: { issue: GitHubIssue | null } | null }>(ISSUE_QUERY, {
     owner,
     name,
     number: ref.number,
   });
   const issue = data.repository?.issue;
-  if (!issue)
-    throw new Error(
-      `GitHub could not find issue ${ref.repository}#${ref.number}.`,
-    );
+  if (!issue) throw new Error(`GitHub could not find issue ${ref.repository}#${ref.number}.`);
   return issue;
 }
 
-export async function listIssueSettleStates(
-  config: GitHubConfig,
-  sourceId: string,
-) {
+export async function listIssueSettleStates(config: GitHubConfig, sourceId: string) {
   requireIssueRef(config, sourceId);
   return { states: ISSUE_SETTLE_STATES };
 }
@@ -410,10 +332,7 @@ export async function writeIssueSettle(
   request: ConnectorSettleWriteRequest,
 ): Promise<ConnectorSettleWriteResult> {
   const ref = requireIssueRef(config, request.sourceId);
-  if (
-    request.state !== undefined &&
-    !ISSUE_SETTLE_STATES.some((state) => state.name === request.state)
-  ) {
+  if (request.state !== undefined && !ISSUE_SETTLE_STATES.some((state) => state.name === request.state)) {
     throw new Error(`"${request.state}" is not a GitHub issue state.`);
   }
 
@@ -423,29 +342,19 @@ export async function writeIssueSettle(
   if (target !== undefined && target !== stateOf(issue).state) {
     try {
       if (target === OPEN) {
-        issue = (
-          await client.query<{ reopenIssue: { issue: GitHubIssue } }>(
-            REOPEN_MUTATION,
-            { id: issue.id },
-          )
-        ).reopenIssue.issue;
+        issue = (await client.query<{ reopenIssue: { issue: GitHubIssue } }>(REOPEN_MUTATION, { id: issue.id }))
+          .reopenIssue.issue;
       } else {
         issue = (
-          await client.query<{ closeIssue: { issue: GitHubIssue } }>(
-            CLOSE_MUTATION,
-            {
-              id: issue.id,
-              reason:
-                target === CLOSED_NOT_PLANNED ? "NOT_PLANNED" : "COMPLETED",
-            },
-          )
+          await client.query<{ closeIssue: { issue: GitHubIssue } }>(CLOSE_MUTATION, {
+            id: issue.id,
+            reason: target === CLOSED_NOT_PLANNED ? "NOT_PLANNED" : "COMPLETED",
+          })
         ).closeIssue.issue;
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown error";
-      throw new Error(
-        `GitHub could not update the issue. The token needs write access to issues. ${detail}`,
-      );
+      throw new Error(`GitHub could not update the issue. The token needs write access to issues. ${detail}`);
     }
   }
   return stateOf(issue);

@@ -1,12 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { forgetChangedIssues, syncIssues } from "../src/issues.ts";
-import {
-  json,
-  pluginConnection,
-  stubGitHub,
-  type SeenRequest,
-} from "./support/github-ajour.ts";
+import { json, pluginConnection, stubGitHub, type SeenRequest } from "./support/github-ajour.ts";
 
 /*
  * Changed since (les-cabochons/ajour#1073): the issues assigned to the viewer
@@ -55,11 +50,7 @@ describe("a changed-since sync", () => {
             restIssue(1),
             restIssue(2, { state: "closed", state_reason: "not_planned" }),
             // A pull request the same list returns.
-            restIssue(3, {
-              pull_request: {
-                url: "https://api.github.com/repos/acme/api/pulls/3",
-              },
-            }),
+            restIssue(3, { pull_request: { url: "https://api.github.com/repos/acme/api/pulls/3" } }),
             restIssue(4, {
               repository: { full_name: "acme/legacy" },
               html_url: "https://github.com/acme/legacy/issues/4",
@@ -78,12 +69,7 @@ describe("a changed-since sync", () => {
     const result = await syncIssues(
       config,
       connection,
-      [
-        {
-          localWorkItemId: "w9",
-          sourceId: "https://github.com/acme/api/issues/9",
-        },
-      ],
+      [{ localWorkItemId: "w9", sourceId: "https://github.com/acme/api/issues/9" }],
       { changedSince: SINCE },
     );
 
@@ -136,21 +122,12 @@ describe("a changed-since sync", () => {
       },
     );
 
-    const first = await syncIssues(config, connection, [], {
-      changedSince: SINCE,
-    });
-    const second = await syncIssues(config, connection, [], {
-      changedSince: SINCE,
-    });
+    const first = await syncIssues(config, connection, [], { changedSince: SINCE });
+    const second = await syncIssues(config, connection, [], { changedSince: SINCE });
 
-    expect(rest.map((request) => request.headers["if-none-match"])).toEqual([
-      undefined,
-      'W/"first"',
-    ]);
+    expect(rest.map((request) => request.headers["if-none-match"])).toEqual([undefined, 'W/"first"']);
     expect(second.items).toEqual(first.items);
-    expect(second.items.map((item) => item.sourceId)).toEqual([
-      "https://github.com/acme/api/issues/1",
-    ]);
+    expect(second.items.map((item) => item.sourceId)).toEqual(["https://github.com/acme/api/issues/1"]);
   });
 
   it("sends no ETag for another time, as after a new full sync", async () => {
@@ -164,14 +141,9 @@ describe("a changed-since sync", () => {
     );
 
     await syncIssues(config, connection, [], { changedSince: SINCE });
-    await syncIssues(config, connection, [], {
-      changedSince: "2026-12-12T10:10:00.000Z",
-    });
+    await syncIssues(config, connection, [], { changedSince: "2026-12-12T10:10:00.000Z" });
 
-    expect(rest.map((request) => request.headers["if-none-match"])).toEqual([
-      undefined,
-      undefined,
-    ]);
+    expect(rest.map((request) => request.headers["if-none-match"])).toEqual([undefined, undefined]);
   });
 
   it("reads every page while a page is full", async () => {
@@ -189,9 +161,7 @@ describe("a changed-since sync", () => {
       },
     );
 
-    const result = await syncIssues(config, connection, [], {
-      changedSince: SINCE,
-    });
+    const result = await syncIssues(config, connection, [], { changedSince: SINCE });
 
     expect(pages).toEqual([1, 2]);
     expect(result.items).toHaveLength(101);
@@ -203,8 +173,8 @@ describe("a changed-since sync", () => {
       () => json({ message: "API rate limit exceeded" }, 403),
     );
 
-    await expect(
-      syncIssues(config, connection, [], { changedSince: SINCE }),
-    ).rejects.toThrow("GitHub request failed (403): API rate limit exceeded.");
+    await expect(syncIssues(config, connection, [], { changedSince: SINCE })).rejects.toThrow(
+      "GitHub request failed (403): API rate limit exceeded.",
+    );
   });
 });

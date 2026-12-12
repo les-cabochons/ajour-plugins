@@ -80,12 +80,13 @@ describe("connector manifest packaging contract", () => {
       "agent",
     ]);
     expect(profiles[0].reasonMarker).toBe("Needs you:");
-    // Wayfinder claims a ticket by assigning it, so its With follows the claim.
-    expect(profiles[1].with.map((rule: { when: { assignee: string } }) => rule.when.assignee)).toEqual([
-      "agent",
-      "me",
-      "someoneElse",
-    ]);
+    // Wayfinder: a claimed ticket's kind decides who has it, and claiming assigns it to the user.
+    expect(profiles[1].with.map((rule: { with: string }) => rule.with)).toEqual(["you", "agent", "agent"]);
+    expect(profiles[1].withChanges).toEqual({
+      you: { assignee: "me" },
+      agent: { assignee: "me" },
+      nobody: { assignee: "unassigned" },
+    });
   });
 
   it("names the token permission writing issues needs", () => {

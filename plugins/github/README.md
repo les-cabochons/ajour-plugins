@@ -270,10 +270,13 @@ connection's **Process** section, in order, with overrides per repository.
   handoff prompts are `/implement-spec {{item.url}}` for a spec and
   `/implement {{item.url}}` for an item.
 - **Wayfinder.** A map is the issue labelled `wayfinder:map`, shown as Map;
-  its tickets are sub-issues. Wayfinder claims a ticket by assigning it and
-  writes no other label, so a ticket is with whoever claimed it: you, someone
-  else, or an agent account set on the connection. Putting it with you or an
-  agent assigns it to you or the agent account; with nobody unassigns it.
+  its tickets are sub-issues. A ticket's kind decides who has it once it is
+  claimed (assigned to you, or to an agent account set on the connection): a
+  grilling, prototype or `wayfinder:task` ticket is yours, and a research
+  ticket is an agent's. An unclaimed ticket is with nobody. Your agents work
+  as you, so putting a ticket with you or an agent assigns it to you, and
+  with nobody unassigns it. Ajour refuses to put a research ticket with you,
+  or another ticket with an agent, because the kind decides.
 
 Both count Open as not started, Closed as done and Closed as not planned as
 dropped. Labels, sub-issues and the writes these profiles describe arrive in

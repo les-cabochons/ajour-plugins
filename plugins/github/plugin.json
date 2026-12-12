@@ -59,16 +59,32 @@
         {
           "id": "wayfinder",
           "name": "Wayfinder",
-          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. Wayfinder claims an item by assigning it, so an item is with whoever claimed it: you, someone else or an agent account.",
+          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. A claimed grilling, prototype or wayfinder:task item is yours; a claimed research item is an agent's. Its kind decides who has it.",
           "spec": { "labels": ["wayfinder:map"], "showAs": "Map" },
           "with": [
-            { "when": { "assignee": "agent" }, "with": "agent" },
-            { "when": { "assignee": "me" }, "with": "you" },
-            { "when": { "assignee": "someoneElse" }, "with": "someoneElse" }
+            {
+              "when": {
+                "labels": [
+                  "wayfinder:grilling",
+                  "wayfinder:prototype",
+                  "wayfinder:task"
+                ],
+                "assignee": "me"
+              },
+              "with": "you"
+            },
+            {
+              "when": { "labels": ["wayfinder:research"], "assignee": "me" },
+              "with": "agent"
+            },
+            {
+              "when": { "labels": ["wayfinder:research"], "assignee": "agent" },
+              "with": "agent"
+            }
           ],
           "withChanges": {
             "you": { "assignee": "me" },
-            "agent": { "assignee": "agent" },
+            "agent": { "assignee": "me" },
             "nobody": { "assignee": "unassigned" }
           },
           "stateBuckets": {

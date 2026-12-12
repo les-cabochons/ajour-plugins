@@ -226,6 +226,13 @@ when they aren't synced issues themselves, so Ajour shows them as items that
 open on GitHub. GitHub allows 100 sub-issues per issue, so one page holds
 them all. A second query reads them, only for the issues that have some.
 
+Context items never make a sync fail. Ajour refuses a sync result over
+8 MiB, so context items fill at most 2 MiB, and never take the result past
+6 MiB: the synced issues' parents first, then as many sub-issues as fit. A
+sub-issue left out still opens from its parent on GitHub, and the plugin's
+log says how many were left out. In a test with 300 synced issues of 100
+sub-issues each, a context item takes about 670 bytes, so about 3,000 fit.
+
 The owner, `assignedTo`, is the first assignee's display name, or their login
 when they have no name.
 
@@ -235,9 +242,12 @@ without source items ignores `contextItems`.
 
 On a GitHub Enterprise Server without issue types or sub-issues, GraphQL
 refuses the fields on the first sync after the plugin starts. The plugin
-then syncs as before, flat and typed "Issue", and remembers it for the
-connection until it restarts. It reads GraphQL's validation message, "Field
-'issueType' doesn't exist on type 'Issue'".
+then stops asking for the missing ones and remembers it for the connection
+until it restarts. Each feature the server has stays on: without issue
+types, issues are typed "Issue"; without sub-issues, they sync flat, with no
+parents or `contextItems`. A server with issue types but no sub-issues keeps
+"Task" or "Bug". It reads GraphQL's validation message, "Field 'issueType'
+doesn't exist on type 'Issue'".
 
 ### Labels
 

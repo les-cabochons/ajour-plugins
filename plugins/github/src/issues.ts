@@ -18,6 +18,16 @@ const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
 const MAX_NOTE_LENGTH = 4000;
 
+/**
+ * Ajour measures a sync result with v8's serializer and refuses one over
+ * 8 MiB (`MAX_PLUGIN_RESULT_BYTES`), failing the whole sync. Context items
+ * fill at most a quarter of that, and never take the result past three
+ * quarters, so a sync never fails because of them.
+ */
+const RESULT_LIMIT_BYTES = 8 * 1024 * 1024;
+const CONTEXT_BUDGET_BYTES = RESULT_LIMIT_BYTES / 4;
+const RESULT_BUDGET_BYTES = (RESULT_LIMIT_BYTES * 3) / 4;
+
 const OPEN = "Open";
 const CLOSED = "Closed";
 const CLOSED_NOT_PLANNED = "Closed as not planned";
@@ -72,8 +82,9 @@ const RELATED_FIELDS = `
 
 /**
  * What the connection's GitHub knows of issues. GitHub Enterprise Server
- * gained issue types and sub-issues in later versions; a server without
- * them syncs flat, with every issue typed "Issue".
+ * gained issue types and sub-issues in later versions, each on its own: a
+ * server without types types every issue "Issue", and one without
+ * sub-issues syncs flat.
  */
 interface IssueFeatures {
   types: boolean;
@@ -279,18 +290,57 @@ async function fetchSubIssues(client: GitHubClient, issues: GitHubIssue[], featu
   return subIssues;
 }
 
-/** Each candidate's parent and sub-issues that are not candidates themselves, once each. */
-function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIssue[]>) {
+/**
+ * About what v8's serializer writes for a plain value: its JSON, plus a byte
+ * per character of each string with a character past Latin-1, which v8
+ * writes at two bytes per character.
+ */
+function serializedBytes(value: unknown) {
+  let wide = 0;
+  const json = JSON.stringify(value, (_key, field: unknown) => {
+    if (typeof field === "string" && /[^\u0000-\u00ff]/.test(field)) wide += field.length;
+    return field;
+  });
+  return (json?.length ?? 0) + wide;
+}
+
+/**
+ * Each candidate's parent and sub-issues that are not candidates themselves,
+ * once each, up to `budget` bytes: the parents first, then the sub-issues.
+ * A sub-issue left out still opens from its parent in GitHub.
+ */
+function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIssue[]>, budget: number) {
   const seen = new Set(issues.map((issue) => issue.url));
   const items: ConnectorContextItem[] = [];
-  const add = (item: ConnectorContextItem) => {
+  const left = { parents: 0, subIssues: 0 };
+  let bytes = 0;
+  const add = (item: ConnectorContextItem, kind: keyof typeof left) => {
     if (seen.has(item.sourceId)) return;
     seen.add(item.sourceId);
+    const size = serializedBytes(item);
+    if (bytes + size > budget) {
+      left[kind] += 1;
+      return;
+    }
+    bytes += size;
     items.push(item);
   };
   for (const issue of issues) {
-    if (issue.parent) add(toContextItem(issue.parent));
-    for (const child of subIssues.get(issue.id) ?? []) add(toContextItem(child, issue.url));
+    if (issue.parent) add(toContextItem(issue.parent), "parents");
+  }
+  for (const issue of issues) {
+    for (const child of subIssues.get(issue.id) ?? []) add(toContextItem(child, issue.url), "subIssues");
+  }
+  const leftOut = [
+    left.subIssues ? `${left.subIssues} sub-issues` : "",
+    left.parents ? `${left.parents} parent issues` : "",
+  ].filter(Boolean);
+  if (leftOut.length) {
+    // A sync result has no place for a notice, so the plugin's log says it.
+    console.warn(
+      `The GitHub sync left out ${leftOut.join(" and ")} to stay within Ajour's result limit. ` +
+        "They still open from their issues in GitHub.",
+    );
   }
   return items;
 }
@@ -397,9 +447,11 @@ export async function syncIssues(
   const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
 
   const candidates = [...assigned, ...closed];
+  const items = candidates.map((issue) => toCandidate(connection, issue));
+  const budget = Math.max(0, Math.min(CONTEXT_BUDGET_BYTES, RESULT_BUDGET_BYTES - serializedBytes(items)));
   return {
-    items: candidates.map((issue) => toCandidate(connection, issue)),
-    contextItems: contextItemsOf(candidates, await fetchSubIssues(client, candidates, features)),
+    items,
+    contextItems: contextItemsOf(candidates, await fetchSubIssues(client, candidates, features), budget),
     workItemUpdates: [],
   };
 }

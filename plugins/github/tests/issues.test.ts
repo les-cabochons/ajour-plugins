@@ -1,3 +1,4 @@
+import { serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { PartialAnswer, pluginConnection, stubGitHub as stubGraphQL } from "./support/github-ajour.ts";
@@ -284,6 +285,101 @@ describe("syncIssues", () => {
         parentSourceId: "https://github.com/acme/api/issues/10",
       }),
     ]);
+  });
+
+  it("trims context to a budget so a sync with many sub-issues stays under Ajour's result limit", async () => {
+    // Ajour's host measures a result with v8's serializer and refuses one
+    // over 8 MiB (MAX_PLUGIN_RESULT_BYTES).
+    const resultLimit = 8 * 1024 * 1024;
+    const repository = "acme-corporation-platform/payments-reconciliation-service";
+    const url = (number: number) => `https://github.com/${repository}/issues/${number}`;
+    const longTitle = (number: number) =>
+      number % 2
+        ? `Reconcile the ledger entries that the nightly settlement job leaves unmatched ${number}`.padEnd(120, ".")
+        : `夜間の決済ジョブが照合できなかった元帳の項目を調整する ${number}`.padEnd(120, "。");
+    const subIssueOf = (parent: number, index: number) => {
+      const number = 100_000 + parent * 100 + index;
+      return related(number, {
+        url: url(number),
+        title: longTitle(number),
+        repository: { nameWithOwner: repository },
+        assignees: { nodes: [{ login: "someone-else", name: "Someone Else From Another Team" }] },
+        issueType: { name: "Engineering Task" },
+      });
+    };
+    const assigned = Array.from({ length: 300 }, (_, index) =>
+      issue(index + 1, {
+        url: url(index + 1),
+        repository: { nameWithOwner: repository },
+        parent: related(50_000 + index, {
+          url: url(50_000 + index),
+          title: longTitle(50_000 + index),
+          repository: { nameWithOwner: repository },
+        }),
+        subIssuesSummary: { total: 100 },
+      }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubGitHub((call) => {
+      if (call.query.includes("search(")) {
+        const start = Number(call.variables.after ?? 0);
+        const nodes = assigned.slice(start, start + 50);
+        const end = start + nodes.length;
+        return {
+          search: {
+            issueCount: assigned.length,
+            pageInfo: { hasNextPage: end < assigned.length, endCursor: String(end) },
+            nodes,
+          },
+        };
+      }
+      return {
+        nodes: (call.variables.ids as string[]).map((id) => {
+          const parent = Number(id.slice(2));
+          return { id, subIssues: { nodes: Array.from({ length: 100 }, (_, index) => subIssueOf(parent, index)) } };
+        }),
+      };
+    });
+
+    const result = await syncIssues(buildGitHubConfig(pluginConnection()), connection, []);
+
+    expect(result.items).toHaveLength(300);
+    expect(serialize(result).byteLength).toBeLessThan(resultLimit);
+    const contextBytes = serialize(result.contextItems).byteLength;
+    expect(contextBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    // The budget is filled, not left mostly empty.
+    expect(contextBytes).toBeGreaterThan(1.5 * 1024 * 1024);
+    const contextIds = (result.contextItems ?? []).map((item) => item.sourceId);
+    for (const candidate of assigned) expect(contextIds).toContain(candidate.parent.url);
+    // Parents come first, then as many sub-issues as fit.
+    expect(contextIds.slice(0, 300)).toEqual(assigned.map((candidate) => candidate.parent.url));
+    expect(contextIds.length).toBeGreaterThan(300);
+    expect(contextIds.length).toBeLessThan(300 + 30_000);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/left out \d+ sub-issues/));
+  });
+
+  it("leaves context out when the candidates alone fill three quarters of the result limit", async () => {
+    const body = "Steps to reproduce. ".repeat(3_400);
+    const assigned = Array.from({ length: 50 }, (_, index) =>
+      issue(index + 1, { body, parent: related(1_000 + index), subIssuesSummary: { total: 0 } }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubGitHub(() => searchResult(assigned));
+    const few = await syncIssues(config, connection, []);
+    expect(few.contextItems).toHaveLength(50);
+    expect(warn).not.toHaveBeenCalled();
+
+    const more = Array.from({ length: 50 }, (_, index) =>
+      issue(index + 51, { body, parent: related(1_050 + index), subIssuesSummary: { total: 0 } }),
+    );
+    stubGitHub(() => searchResult([...assigned, ...more]));
+    const full = await syncIssues(config, connection, []);
+
+    expect(serialize(full.items).byteLength).toBeGreaterThan(6 * 1024 * 1024);
+    expect(serialize(full).byteLength).toBeLessThan(8 * 1024 * 1024);
+    expect(full.items).toHaveLength(100);
+    expect(full.contextItems).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/left out 100 parent issues to stay/));
   });
 
   it("syncs flat on a server without issue types or sub-issues, and finds out once per connection", async () => {

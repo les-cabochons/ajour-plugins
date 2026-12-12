@@ -57,9 +57,35 @@ describe("connector manifest packaging contract", () => {
   );
 
   it("declares issues as a connector with settle and written descriptions, and pull requests as a code host", () => {
-    expect(cloneManifest().capabilities).toEqual({
-      connector: { settle: true, description: { write: true, maxLength: 65536 } },
-      codeHost: {},
+    const { connector, ...rest } = cloneManifest().capabilities;
+    const { processProfiles: _profiles, ...flags } = connector;
+    expect(flags).toEqual({ settle: true, description: { write: true, maxLength: 65536 } });
+    expect(rest).toEqual({ codeHost: {} });
+  });
+
+  it("ships the Matt Pocock skills and Wayfinder process profiles (ajour#1074)", () => {
+    const profiles = cloneManifest().capabilities.connector.processProfiles;
+    expect(profiles.map((profile: { id: string; name: string }) => [profile.id, profile.name])).toEqual([
+      ["matt-pocock-skills", "Matt Pocock skills"],
+      ["wayfinder", "Wayfinder"],
+    ]);
+    // A skills spec is the top of a sub-issue tree; a Wayfinder map has its label, shown as Map.
+    expect(profiles[0].spec).toEqual({ treeTop: true });
+    expect(profiles[1].spec).toEqual({ labels: ["wayfinder:map"], showAs: "Map" });
+    // The triage labels say who has an item, first match first.
+    expect(profiles[0].with.map((rule: { with: string }) => rule.with)).toEqual([
+      "you",
+      "someoneElse",
+      "agent",
+      "agent",
+    ]);
+    expect(profiles[0].reasonMarker).toBe("Needs you:");
+    // Wayfinder: a claimed ticket's kind decides who has it, and claiming assigns it to the user.
+    expect(profiles[1].with.map((rule: { with: string }) => rule.with)).toEqual(["you", "agent", "agent"]);
+    expect(profiles[1].withChanges).toEqual({
+      you: { assignee: "me" },
+      agent: { assignee: "me" },
+      nobody: { assignee: "unassigned" },
     });
   });
 

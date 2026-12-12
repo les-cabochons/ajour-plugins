@@ -251,6 +251,37 @@ them and to write their descriptions back. Ajour lets the user turn issues
 and pull requests on and off separately. The fields only one capability uses
 declare it, so Ajour hides them while it is off.
 
+### Process profiles
+
+The plugin ships two process profiles in `connector.processProfiles`
+(ajour#1074, Ajour's ADR 0035). They are data, never code: Ajour reads the
+rules itself, and no profile is on until the user turns it on in the
+connection's **Process** section, in order, with overrides per repository.
+
+- **Matt Pocock skills.** A spec from `/to-spec` is the top issue of a tree
+  of sub-issues; `/to-tickets` makes its backlog items. The triage labels say
+  who has an item: `ready-for-human` is you, `needs-info` someone else,
+  `ready-for-agent` an agent, and so is an issue assigned to an agent
+  account. Each With change clears the labels that compete with it: putting
+  an item with you assigns it to you and labels it `ready-for-human`, with an
+  agent labels it `ready-for-agent`, and with nobody removes the triage
+  labels and unassigns it. The reason is the newest comment that starts with
+  `Needs you:`. Its
+  handoff prompts are `/implement-spec {{item.url}}` for a spec and
+  `/implement {{item.url}}` for an item.
+- **Wayfinder.** A map is the issue labelled `wayfinder:map`, shown as Map;
+  its tickets are sub-issues. A ticket's kind decides who has it once it is
+  claimed (assigned to you, or to an agent account set on the connection): a
+  grilling, prototype or `wayfinder:task` ticket is yours, and a research
+  ticket is an agent's. An unclaimed ticket is with nobody. Your agents work
+  as you, so putting a ticket with you or an agent assigns it to you, and
+  with nobody unassigns it. Ajour refuses to put a research ticket with you,
+  or another ticket with an agent, because the kind decides.
+
+Both count Open as not started, Closed as done and Closed as not planned as
+dropped. Labels, sub-issues and the writes these profiles describe arrive in
+later plugin versions; until then the profiles only shape what Ajour shows.
+
 ## Requirements
 
 - Node.js 24

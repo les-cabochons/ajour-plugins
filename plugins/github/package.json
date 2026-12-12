@@ -1,6 +1,6 @@
 {
   "name": "@les-cabochons/ajc-github",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,7 +9,8 @@
     "description": "Bring your GitHub issues into Ajour's backlog, and the pull requests you wrote or were asked to review.",
     "features": [
       "work-item-sync",
-      "pull-requests"
+      "pull-requests",
+      "process-profiles"
     ],
     "tags": [
       "github",

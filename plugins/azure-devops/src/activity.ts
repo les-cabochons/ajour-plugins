@@ -13,14 +13,17 @@ import type {
  * A work item's activity for Ajour's backlog peek
  * (les-cabochons/ajour#1086): its creation and its state and assignee
  * changes, read from `workItems/{id}/updates`. Ajour reads it when the peek
- * opens and never stores it. Azure DevOps lists updates oldest first, one
- * per revision, so the plugin starts from the item's newest revisions and
- * goes back a page at a time only until it has enough changes.
+ * opens and never stores it. Azure DevOps lists updates oldest first: one
+ * per revision, plus one for each link change made on its own, which keeps
+ * the item's revision. So the item's revision only says where the updates
+ * end at the earliest: the plugin reads forward from just before it until a
+ * short page ends the list, then goes back a page at a time only until it
+ * has enough changes.
  */
 
 /** The most updates Azure DevOps answers in one page. */
 const PAGE_SIZE = 200;
-/** How many pages one read goes back at most: the newest 1,000 revisions. */
+/** How many pages one read asks for at most: about the newest 1,000 updates. */
 const MAX_PAGES = 5;
 
 interface AzureIdentityRef {
@@ -62,7 +65,8 @@ function changesOf(update: AzureUpdate): BacklogActivityChange[] {
   const at = fields["System.ChangedDate"]?.newValue;
   if (!at) return [];
   const base = { at, actor: person(update.revisedBy) };
-  if (rev === 1) {
+  // The first update creates the item; a link change on revision 1 doesn't.
+  if (update.id === 1) {
     return [
       {
         ...base,
@@ -100,6 +104,21 @@ function changesOf(update: AzureUpdate): BacklogActivityChange[] {
   return changes;
 }
 
+/** The updates from position `skip`, oldest first, at most `top`. */
+async function readUpdates(
+  config: AzureDevOpsConnectionInput,
+  id: number,
+  skip: number,
+  top: number,
+) {
+  const answer = await requestAzureDevOps<{ value?: AzureUpdate[] }>(
+    config,
+    `/_apis/wit/workItems/${id}/updates`,
+    { query: { $top: top, $skip: skip, "api-version": "7.1" } },
+  );
+  return answer.value ?? [];
+}
+
 /** The item's newest changes, newest first, with its creation once the read reaches it. */
 export async function listAzureItemActivity(
   config: AzureDevOpsConnectionInput,
@@ -113,22 +132,27 @@ export async function listAzureItemActivity(
     }),
   ]);
   const revisions = Math.max(1, workItem.rev ?? 1);
+  // A page that reaches one past the newest revision's position comes back
+  // short when no link-only update follows it: one request in the usual case.
+  const start = Math.max(0, revisions - (PAGE_SIZE - 1));
+  let pages = 0;
+  const newest: AzureUpdate[] = [];
+  for (let skip = start; pages < MAX_PAGES; skip += PAGE_SIZE) {
+    const page = await readUpdates(config, id, skip, PAGE_SIZE);
+    pages++;
+    newest.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
   // Newest first.
-  const changes: BacklogActivityChange[] = [];
-  let end = revisions;
+  const changes = newest.flatMap(changesOf).reverse();
   for (
-    let page = 0;
-    page < MAX_PAGES && end > 0 && changes.length < request.limit;
-    page++
+    let end = start;
+    pages < MAX_PAGES && end > 0 && changes.length < request.limit;
+    pages++
   ) {
     const skip = Math.max(0, end - PAGE_SIZE);
-    const answer = await requestAzureDevOps<{ value?: AzureUpdate[] }>(
-      config,
-      `/_apis/wit/workItems/${id}/updates`,
-      { query: { $top: end - skip, $skip: skip, "api-version": "7.1" } },
-    );
-    const updates = answer.value ?? [];
-    changes.push(...updates.flatMap(changesOf).reverse());
+    const page = await readUpdates(config, id, skip, end - skip);
+    changes.push(...page.flatMap(changesOf).reverse());
     end = skip;
   }
   return { viewer, changes: changes.slice(0, request.limit) };

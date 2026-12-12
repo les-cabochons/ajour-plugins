@@ -164,7 +164,7 @@ describe("Azure DevOps item activity", () => {
       ],
     });
     expect(requests).toContainEqual(
-      "/contoso/_apis/wit/workItems/4821/updates?%24top=4&%24skip=0&api-version=7.1",
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=0&api-version=7.1",
     );
   });
 
@@ -193,7 +193,7 @@ describe("Azure DevOps item activity", () => {
     });
     expect(newest.changes.map((change) => change.id)).toEqual(["305:state"]);
     expect(requests.filter((request) => request.includes("/updates"))).toEqual([
-      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=105&api-version=7.1",
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=106&api-version=7.1",
     ]);
 
     requests.length = 0;
@@ -211,6 +211,89 @@ describe("Azure DevOps item activity", () => {
     expect(
       requests.filter((request) => request.includes("/updates")),
     ).toHaveLength(2);
+  });
+
+  it("reads past the item's revision when link changes made updates of their own", async () => {
+    // Azure DevOps answers a link change made on its own as a separate
+    // update that keeps the item's revision, so an item at revision 3 can
+    // have six updates, and its newest change sits past the third.
+    const linkOnly = (id: number, rev: number) => ({
+      id,
+      rev,
+      workItemId: 4821,
+      revisedBy: me,
+      revisedDate: "9999-01-01T00:00:00Z",
+      relations: {
+        added: [
+          {
+            rel: "System.LinkTypes.Related",
+            url: `${ORG}/_apis/wit/workItems/${id}`,
+          },
+        ],
+      },
+    });
+    const linked = [
+      updates[0],
+      updates[1],
+      linkOnly(3, 2),
+      linkOnly(4, 2),
+      linkOnly(5, 2),
+      {
+        ...update(3, me, "2026-12-03T09:00:00Z", {
+          "System.State": { oldValue: "New", newValue: "Active" },
+        }),
+        id: 6,
+      },
+    ];
+    const { requests } = fakeUpdates(linked, 3);
+
+    const result = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 20,
+    });
+
+    expect(result.changes.map((change) => change.id)).toEqual([
+      "3:state",
+      "2:assignee",
+      "1:created",
+    ]);
+    expect(requests.filter((request) => request.includes("/updates"))).toEqual([
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=0&api-version=7.1",
+    ]);
+  });
+
+  it("reads forward past a full page until a short page ends the updates", async () => {
+    // 260 updates on 60 revisions: the read starts near the revision and
+    // keeps going while pages come back full.
+    const many = [
+      ...updates,
+      ...Array.from({ length: 255 }, (_, index) => ({
+        id: 5 + index,
+        rev: 4,
+        workItemId: 4821,
+        revisedBy: me,
+        revisedDate: "9999-01-01T00:00:00Z",
+        relations: { added: [] },
+      })),
+      {
+        ...update(5, ana, "2026-12-07T09:00:00Z", {
+          "System.AssignedTo": { oldValue: ana, newValue: me },
+        }),
+        id: 260,
+      },
+    ];
+    const { requests } = fakeUpdates(many, 5);
+
+    const newest = await listAzureItemActivity(config(), {
+      sourceId: SOURCE_ID,
+      limit: 1,
+    });
+
+    expect(newest.changes.map((change) => change.id)).toEqual(["5:assignee"]);
+    expect(requests.filter((request) => request.includes("/updates"))).toEqual([
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=0&api-version=7.1",
+      "/contoso/_apis/wit/workItems/4821/updates?%24top=200&%24skip=200&api-version=7.1",
+    ]);
   });
 
   it("refuses a source id that isn't one of the organization's work items", async () => {

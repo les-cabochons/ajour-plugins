@@ -159,8 +159,10 @@ entries it leaves out would look deleted to Ajour.
 
 A round stays under the Forwarder's limit of 10 requests a second with a
 burst of 20: it sends 10 requests at once, then 8 a second. A change takes
-at most four requests, so a round of 20 changes needs at most 81 with the
-listing, about 9 seconds.
+at most four requests, and a round reads the lookup listing at most once,
+for a delete or a Continue without a note. So a round of 20 changes needs at
+most 82 with the listing, about 9 seconds, inside Ajour's 30-second
+operation timeout.
 
 ### The running entry
 
@@ -194,9 +196,25 @@ entry.
 - **Continue**, a saved entry Ajour runs again, deletes the saved entry,
   which frees its client reference, then starts the timer with it from
   `countingSince`, as a start does. ChronOps never runs a finished entry
-  again. When Ajour sends no note, the plugin first reads the description
-  the saved entry holds from the window's listing, and the timer starts with
-  it, so the delete never loses it.
+  again. When Ajour sends no note, the plugin first reads the saved entry
+  from the window's listing, and the timer starts with its description, so
+  the delete never loses it.
+
+  When the start fails after the delete, the plugin puts the saved entry
+  back as it was, with a `POST /integration/entries` of the same client
+  reference, start, minutes, project, task and description, and answers the
+  change as failed. Ajour sends Continue again next round, still with the
+  saved entry's old id, so the plugin finds the entry put back by its client
+  reference and reads the description from it. When that POST answers 200,
+  the start did start the timer and only its answer was lost: the timer
+  already holds the description the start sent, so the Continue is answered
+  synced, after the PATCH a start may need. When putting the entry back
+  fails too, the change's message says ChronOps lost the description: two
+  failures in a row are the edge this leaves. So is a start that gets no
+  answer at all, after which the plugin sends nothing more that round: if
+  the timer started, the retry finds it under the key with its description;
+  if it did not, the description is lost. A Continue that carries Ajour's
+  note puts nothing back, since the retry sends the note again.
 - **Discard** deletes the running entry.
 
 A start whose answer was lost leaves a timer under the key. When Ajour saved

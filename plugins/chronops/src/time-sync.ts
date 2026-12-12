@@ -46,13 +46,14 @@ const AJOUR_SOURCE = "ajour";
  * The pace of a round's requests. The Forwarder allows 10 a second with a
  * burst of 20 per address. A round holds at most 20 changes of up to four
  * requests each, such as an edit answered 404, the POST that finds a timer
- * under the key, its stop and a PATCH, then the listing. The lookup listing,
- * read at most once a round for a delete or for a Continue that keeps a
- * description, comes with a change of at most three requests, such as a
- * Continue's DELETE, timer start and PATCH. Half the burst, then 8 a second,
- * leaves room for a project sync and other tools behind the same address.
- * The longest round, 81 requests, then takes about 9 seconds, inside
- * Ajour's 30-second operation timeout.
+ * under the key, its stop and a PATCH, or a Continue's DELETE, a timer start
+ * whose answer was lost, the POST that puts the saved entry back and finds
+ * the timer instead, and a PATCH. The lookup listing, read at most once a
+ * round for a delete or for a Continue that keeps a description, adds one,
+ * and the listing another. Half the burst, then 8 a second, leaves room for
+ * a project sync and other tools behind the same address. The longest round,
+ * 82 requests, then takes about 9 seconds, inside Ajour's 30-second
+ * operation timeout.
  */
 const PACE = { burst: 10, perSecond: 8 } as const;
 
@@ -87,12 +88,14 @@ const MESSAGES = {
   brokerLimit: "Ajour sent ChronOps too many requests at once. Ajour tries again.",
   rateLimited: "ChronOps rate limited Ajour. Ajour tries again.",
   concurrent: "ChronOps was saving this entry from another request. Ajour tries again.",
+  notRestored: "The saved entry could not be put back after its delete, so ChronOps lost its description.",
   tooMany:
     "ChronOps listed 2,000 time entries for these weeks, the most it lists, so some may be missing. Ajour syncs time entries again once there are fewer.",
 } as const;
 
 type Upsert = Extract<TimeSyncChange, { kind: "upsert" }>;
 type Delete = Extract<TimeSyncChange, { kind: "delete" }>;
+type Unsynced = Exclude<TimeSyncChangeResult, { status: "synced" }>;
 
 /** The values ChronOps holds of an entry, which a PATCH can change. */
 type Compared = Pick<TimeSyncEntryValues, "localDate" | "minutes" | "countingSince" | "projectRemoteId" | "taskName" | "note">;
@@ -114,6 +117,8 @@ interface Counts {
   /** Edits and stops answered 404, so the entry was created or started again. */
   recreated: number;
   deleted: number;
+  /** Saved entries put back after a Continue's timer start failed. */
+  restored: number;
   refused: number;
   failed: number;
   requests: number;
@@ -433,13 +438,72 @@ async function stop(
  * timer starts with it. A 404 means a retry already deleted it. When
  * Ajour sends no note, ChronOps keeps its description, so the timer takes
  * the one the finished entry held, read from the window's listing before
- * the delete. Continue counts on today, so the entry is in the window.
+ * the delete. Continue counts on today, so the entry is in the window. A
+ * start that fails after that delete puts the entry back, so the retry
+ * reads the description again.
  */
 async function resume(round: Round, change: Upsert, remoteId: string) {
-  const kept = change.values.note === undefined ? (await entryWithId(round, remoteId))?.description : undefined;
-  const response = await send(round, { method: "DELETE", path: entryPath(remoteId) });
+  const saved = change.values.note === undefined ? await savedEntry(round, change, remoteId) : undefined;
+  const response = await send(round, { method: "DELETE", path: entryPath(saved?.id ?? remoteId) });
   if (!response.ok && response.status !== 404) return unsuccessful(round, change, response);
-  return start(round, change, kept);
+  const started = await start(round, change, saved?.description);
+  // Only a finished entry that the delete removed goes back.
+  if (started.status === "synced" || saved?.endedAt == null || !response.ok) return started;
+  return restore(round, change, saved, started);
+}
+
+/**
+ * The saved entry a Continue replaces, read from the window's listing: the
+ * one with Ajour's remote id, or else the finished entry under the sync key,
+ * which a Continue whose start failed put back with a new id.
+ */
+async function savedEntry(round: Round, change: Upsert, remoteId: string) {
+  const withId = await entryWithId(round, remoteId);
+  if (withId !== undefined) return withId;
+  const underKey = await ajourEntryWithKey(round, change.syncKey);
+  return underKey?.endedAt === null ? undefined : underKey;
+}
+
+/**
+ * Puts back the saved entry a Continue deleted, when the timer start that
+ * should replace it failed: the same client reference, start, minutes,
+ * project, task and description. The change keeps the start's answer, so
+ * Ajour sends Continue again, and the retry reads the description from the
+ * entry put back.
+ */
+async function restore(round: Round, change: Upsert, saved: ChronopsTimeEntry, started: Unsynced): Promise<TimeSyncChangeResult> {
+  const lost = { ...started, message: cut(`${started.message} ${MESSAGES.notRestored}`) };
+  let response: AjourResponse;
+  try {
+    response = await send(round, {
+      method: "POST",
+      path: ENTRIES,
+      json: {
+        workdayProject: saved.workdayProject,
+        task: saved.task,
+        ...(saved.description === undefined ? {} : { description: saved.description }),
+        startedAt: saved.startedAt,
+        minutes: saved.minutes ?? Math.round((Date.parse(saved.endedAt!) - Date.parse(saved.startedAt)) / 60_000),
+        clientRef: change.syncKey,
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof ChronopsUnavailable)) throw error;
+    if (error.unreachable) round.unreachable = true;
+    return lost;
+  }
+  if (response.status === 201) {
+    round.counts.restored += 1;
+    return started;
+  }
+  if (response.status !== 200) return lost;
+  // The key already holds an entry, so the start did start the timer and
+  // only its answer was lost: the Continue happened, with the description
+  // the start sent. It is answered as a start's 200 is.
+  round.counts[started.status] -= 1;
+  round.counts.adopted += 1;
+  const timer = parseChronopsTimeEntry(await jsonBody(response));
+  return timer.endedAt === null ? bringTo(round, change, timer) : synced(change, remoteEntry(timer, round));
 }
 
 /**
@@ -598,6 +662,7 @@ export async function syncTimeEntries(connection: PluginConnection, request: Tim
       updated: 0,
       recreated: 0,
       deleted: 0,
+      restored: 0,
       refused: 0,
       failed: 0,
       requests: 0,

@@ -324,6 +324,118 @@ describe("syncTimeEntries syncs the note as the description", () => {
     expect(result.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Written in ChronOps" } });
   });
 
+  describe("when a Continue's timer start fails after its delete", () => {
+    const startPath = "/integration/entries/timer/start";
+    const countingSince = "2026-11-12T17:30:00.000Z";
+    /** This morning's 30 minutes, which Ajour now runs again without a note. */
+    const continued = (remoteId: string, note?: string) =>
+      upsert("key-1", values({ localDate: "2026-11-12", minutes: 30, running: true, countingSince, ...(note === undefined ? {} : { note }) }), {
+        remoteId,
+        agreed: values({ localDate: "2026-11-12", minutes: 30, ...(note === undefined ? {} : { note }) }),
+      });
+
+    it("puts the saved entry back as it was, so the retry starts the timer with its description", async () => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      let startFails = true;
+      const { fake } = await withFake({ entries: [saved] }, (forward) => (sent) =>
+        sent.path === startPath && startFails ? answer(503, { error: "unavailable" })(sent) : forward(sent),
+      );
+      const first = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      expect(first.results).toEqual([{ syncKey: "key-1", status: "failed", message: "ChronOps answered HTTP 503. Ajour tries again." }]);
+      expect(fake.entries()).toMatchObject([
+        {
+          workdayProject: "ACME-SUP",
+          task: "Billet #101 - Login",
+          description: "Written in ChronOps",
+          startedAt: saved.startedAt,
+          endedAt: saved.endedAt,
+          clientRef: "key-1",
+        },
+      ]);
+
+      // Ajour sends Continue again with the id it knows, which the restored entry no longer has.
+      startFails = false;
+      const retry = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      expect(fake.entries()).toMatchObject([{ endedAt: null, clientRef: "key-1", description: "Written in ChronOps" }]);
+      expect(retry.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Written in ChronOps" } });
+    });
+
+    it("answers synced when only the start's answer was lost, since putting the entry back finds the timer under the key", async () => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => async (sent) => {
+        if (sent.path !== startPath) return forward(sent);
+        await forward(sent);
+        return answer(503, { error: "unavailable" })(sent);
+      });
+      const result = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      const [timer] = fake.entries();
+      expect(ajour.requests.map((sent) => [sent.method, sent.path, sent.body])).toEqual([
+        ["GET", "/integration/entries", undefined],
+        ["DELETE", `/integration/entries/${saved.id}`, undefined],
+        ["POST", startPath, expect.objectContaining({ description: "Written in ChronOps", clientRef: "key-1" })],
+        ["POST", "/integration/entries", expect.objectContaining({ description: "Written in ChronOps", clientRef: "key-1" })],
+        // The timer started now, as the count began more than 10 minutes ago, so its start moves back.
+        ["PATCH", `/integration/entries/${timer!.id}`, { startedAt: countingSince }],
+        ["GET", "/integration/entries", undefined],
+      ]);
+      expect(fake.entries()).toMatchObject([{ endedAt: null, startedAt: countingSince, clientRef: "key-1", description: "Written in ChronOps" }]);
+      expect(result.results[0]).toMatchObject({
+        status: "synced",
+        entry: { remoteId: timer!.id, running: true, countingSince, note: "Written in ChronOps" },
+      });
+    });
+
+    const noAnswer: Responder = () => {
+      throw requestError("network");
+    };
+    it.each([
+      ["answers 503", answer(503, { error: "unavailable" })],
+      ["gets no answer", noAnswer],
+    ] satisfies [string, Responder][])("says the description is lost when putting the entry back fails too: it %s", async (_, restoreAnswer) => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      const { fake } = await withFake({ entries: [saved] }, (forward) => (sent) => {
+        if (sent.path === startPath) return answer(503, { error: "unavailable" })(sent);
+        return sent.method === "POST" ? restoreAnswer(sent) : forward(sent);
+      });
+      const result = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      expect(result.results).toEqual([
+        {
+          syncKey: "key-1",
+          status: "failed",
+          message:
+            "ChronOps answered HTTP 503. Ajour tries again. The saved entry could not be put back after its delete, so ChronOps lost its description.",
+        },
+      ]);
+      expect(fake.entries()).toEqual([]);
+    });
+
+    it("looks nothing up and puts nothing back when the Continue carries Ajour's note, which the retry sends again", async () => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      let startFails = true;
+      const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => (sent) =>
+        sent.path === startPath && startFails ? answer(503, { error: "unavailable" })(sent) : forward(sent),
+      );
+      const first = await syncTimeEntries(connection, request([continued(saved.id, "Written in Ajour")]));
+
+      expect(ajour.requests.map((sent) => [sent.method, sent.path])).toEqual([
+        ["DELETE", `/integration/entries/${saved.id}`],
+        ["POST", startPath],
+        ["GET", "/integration/entries"],
+      ]);
+      expect(first.results).toEqual([{ syncKey: "key-1", status: "failed", message: "ChronOps answered HTTP 503. Ajour tries again." }]);
+
+      startFails = false;
+      const retry = await syncTimeEntries(connection, request([continued(saved.id, "Written in Ajour")]));
+
+      expect(fake.entries()).toMatchObject([{ endedAt: null, clientRef: "key-1", description: "Written in Ajour" }]);
+      expect(retry.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Written in Ajour" } });
+    });
+  });
+
   it("sends Ajour's note, and looks nothing up, on a Continue that carries one", async () => {
     const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
     const { ajour, fake } = await withFake({ entries: [saved] });
@@ -931,21 +1043,35 @@ describe("syncTimeEntries paces and reports", () => {
     async () => {
       // The longest path a change can take is four requests: an edit answered
       // 404, a POST that finds a timer a lost answer left under the key, its
-      // stop, and a PATCH of what the stop could not set. ChronOps runs one
-      // timer per person, so 20 of them is the code's worst case, not a likely
-      // round. With the listing, 81 requests.
+      // stop, and a PATCH of what the stop could not set. Or a Continue
+      // without a note: its delete, a timer start whose answer was lost, the
+      // POST that puts the saved entry back and finds the timer instead, and
+      // a PATCH of its start, after the lookup listing a round reads once.
+      // ChronOps runs one timer per person, so 19 of them is the code's worst
+      // case, not a likely round. With the listing, 82 requests.
       const today = { localDate: "2026-11-12" };
-      const entries = Array.from({ length: 20 }, (_, index) =>
-        held({ clientRef: `key-${index}`, task: "Old name", startedAt: "2026-11-12T16:00:00.000Z", endedAt: null }),
+      const twoHoursAgo = "2026-11-12T16:00:00.000Z";
+      const entries = Array.from({ length: 19 }, (_, index) =>
+        held({ clientRef: `key-${index}`, task: "Old name", startedAt: twoHoursAgo, endedAt: null }),
       );
-      const { ajour } = await withFake({ entries, rateLimit: { perSecond: 10, burst: 20 } });
+      const saved = held({ clientRef: "key-19", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30 });
+      const { ajour } = await withFake({ entries: [...entries, saved], rateLimit: { perSecond: 10, burst: 20 } }, (forward) => async (sent) => {
+        if (sent.path !== "/integration/entries/timer/start") return forward(sent);
+        await forward(sent);
+        return answer(503, { error: "unavailable" })(sent);
+      });
+      const continued = upsert("key-19", values({ ...today, minutes: 120, running: true, countingSince: twoHoursAgo }), {
+        remoteId: saved.id,
+        agreed: values({ ...today, minutes: 30 }),
+      });
       const result = await syncTimeEntries(
         connection,
-        request(entries.map((_, index) => upsert(`key-${index}`, values(today), { remoteId: MISSING_ID, agreed: values(today) }))),
+        request([...entries.map((_, index) => upsert(`key-${index}`, values(today), { remoteId: MISSING_ID, agreed: values(today) })), continued]),
       );
 
-      expect(ajour.requests).toHaveLength(81);
+      expect(ajour.requests).toHaveLength(82);
       expect(ajour.requests.slice(0, 4).map((sent) => sent.method)).toEqual(["PATCH", "POST", "POST", "PATCH"]);
+      expect(ajour.requests.slice(76).map((sent) => sent.method)).toEqual(["GET", "DELETE", "POST", "POST", "PATCH", "GET"]);
       expect(result.results.map((change) => change.status)).toEqual(Array(20).fill("synced"));
     },
     20_000,
@@ -980,6 +1106,7 @@ describe("syncTimeEntries paces and reports", () => {
           updated: 1,
           recreated: 0,
           deleted: 0,
+          restored: 0,
           refused: 1,
           failed: 0,
           listed: 3,

@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.21.0",
+  "version": "0.23.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -10,6 +10,7 @@
     "connector": {
       "settle": true,
       "description": { "write": true, "maxLength": 65536 },
+      "title": { "write": true },
       "comments": { "maxLength": 65536 },
       "processProfiles": [
         {

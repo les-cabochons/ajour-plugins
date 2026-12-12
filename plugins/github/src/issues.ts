@@ -64,6 +64,10 @@ const CLOSE_MUTATION = `mutation($id: ID!, $reason: IssueClosedStateReason!) {
   closeIssue(input: { issueId: $id, stateReason: $reason }) { issue { ${ISSUE_FIELDS} } }
 }`;
 
+const RENAME_MUTATION = `mutation($id: ID!, $title: String!) {
+  updateIssue(input: { id: $id, title: $title }) { issue { ${ISSUE_FIELDS} } }
+}`;
+
 const REOPEN_MUTATION = `mutation($id: ID!) {
   reopenIssue(input: { issueId: $id }) { issue { ${ISSUE_FIELDS} } }
 }`;
@@ -241,7 +245,11 @@ export async function listIssueSettleStates(config: GitHubConfig, sourceId: stri
   return { states: ISSUE_SETTLE_STATES };
 }
 
-/** Opens or closes the issue. A priority alone writes nothing: GitHub issues have none. */
+/**
+ * Renames the issue, then opens or closes it. A priority alone writes
+ * nothing: GitHub issues have none. Both go through GraphQL mutations, so
+ * the write needs no REST endpoint.
+ */
 export async function writeIssueSettle(
   config: GitHubConfig,
   request: ConnectorSettleWriteRequest,
@@ -253,6 +261,19 @@ export async function writeIssueSettle(
 
   const client = new GitHubClient(config.connectionId);
   let issue = await fetchIssue(client, ref);
+  if (request.title !== undefined && request.title !== issue.title) {
+    try {
+      issue = (
+        await client.query<{ updateIssue: { issue: GitHubIssue } }>(RENAME_MUTATION, {
+          id: issue.id,
+          title: request.title,
+        })
+      ).updateIssue.issue;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unknown error";
+      throw new Error(`GitHub could not rename the issue. The token needs write access to issues. ${detail}`);
+    }
+  }
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
     try {

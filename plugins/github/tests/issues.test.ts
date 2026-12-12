@@ -188,6 +188,46 @@ describe("writeIssueSettle", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("renames an issue with updateIssue, a GraphQL mutation (ajour#1094)", async () => {
+    const calls = stubGitHub((call) =>
+      call.query.includes("updateIssue")
+        ? { updateIssue: { issue: issue(7, { title: "New title" }) } }
+        : { repository: { issue: issue(7) } },
+    );
+
+    await expect(
+      writeIssueSettle(config, { sourceId: "https://github.com/acme/api/issues/7", title: "New title" }),
+    ).resolves.toEqual({ state: "Open", stateCategory: "Open", stateDone: false });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.query).toContain("updateIssue(input: { id: $id, title: $title })");
+    expect(calls[1]?.variables).toEqual({ id: "I_7", title: "New title" });
+  });
+
+  it("renames and closes an issue in one write, and leaves a title it already has", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("updateIssue")) return { updateIssue: { issue: issue(7, { title: "New title" }) } };
+      if (call.query.includes("closeIssue")) {
+        return { closeIssue: { issue: issue(7, { title: "New title", state: "CLOSED", stateReason: "COMPLETED" }) } };
+      }
+      return { repository: { issue: issue(7) } };
+    });
+
+    await writeIssueSettle(config, {
+      sourceId: "https://github.com/acme/api/issues/7",
+      state: "Closed",
+      title: "New title",
+    });
+    expect(calls.map((call) => /updateIssue|closeIssue/.exec(call.query)?.[0] ?? "read")).toEqual([
+      "read",
+      "updateIssue",
+      "closeIssue",
+    ]);
+
+    const unchanged = stubGitHub(() => ({ repository: { issue: issue(7) } }));
+    await writeIssueSettle(config, { sourceId: "https://github.com/acme/api/issues/7", title: "Issue 7" });
+    expect(unchanged.every((call) => !call.query.includes("mutation"))).toBe(true);
+  });
+
   it("writes nothing for a priority alone, or a state the issue already has", async () => {
     const calls = stubGitHub(() => ({ repository: { issue: issue(7) } }));
 

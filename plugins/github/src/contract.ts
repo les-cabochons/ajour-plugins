@@ -554,6 +554,8 @@ export interface ConnectorSettleWriteRequest {
   sourceId: string;
   state?: string;
   priority?: ConnectorPriorityLevel;
+  /** The issue's new title, from a plugin that declares `connector.title.write`. */
+  title?: string;
 }
 
 /** The issue's values in GitHub after the write. */

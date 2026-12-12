@@ -338,7 +338,7 @@ describe("Azure DevOps settle", () => {
     const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") } });
 
     await expect(writeAzureSettle(buildConnection(), { sourceId: sourceId(7) })).rejects.toThrow(
-      "A settle write needs a state, a priority or an assignee.",
+      "A settle write needs a state, a priority, an assignee or a title.",
     );
     await expect(
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), assignee: "  " }),

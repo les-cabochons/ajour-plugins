@@ -14,7 +14,7 @@
         {
           "id": "matt-pocock-skills",
           "name": "Matt Pocock skills",
-          "description": "A spec from /to-spec is the top issue of a tree of sub-issues, and /to-tickets makes its backlog items. The triage labels say who has each one.",
+          "description": "A spec from /to-spec sits at the top of a tree, and /to-tickets makes the backlog items under it. The triage labels say who has each one.",
           "spec": { "treeTop": true },
           "with": [
             { "when": { "labels": ["ready-for-human"] }, "with": "you" },
@@ -52,7 +52,7 @@
         {
           "id": "wayfinder",
           "name": "Wayfinder",
-          "description": "A map is an issue labelled wayfinder:map, and its tickets are sub-issues. Claimed grilling and prototype tickets are yours; research is an agent's.",
+          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. Grilling and prototype items you claimed are yours; research is an agent's.",
           "spec": { "labels": ["wayfinder:map"], "showAs": "Map" },
           "with": [
             {

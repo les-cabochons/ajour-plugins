@@ -234,9 +234,10 @@ Issues stay flat for an Ajour that reads the older fields: `depth` 0,
 without source items ignores `contextItems`.
 
 On a GitHub Enterprise Server without issue types or sub-issues, GraphQL
-refuses the fields on the first sync. The plugin then syncs as before, flat
-and typed "Issue", and remembers it for the connection until the plugin
-restarts.
+refuses the fields on the first sync after the plugin starts. The plugin
+then syncs as before, flat and typed "Issue", and remembers it for the
+connection until it restarts. It reads GraphQL's validation message, "Field
+'issueType' doesn't exist on type 'Issue'".
 
 ### Labels
 

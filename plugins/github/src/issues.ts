@@ -80,8 +80,17 @@ interface IssueFeatures {
   subIssues: boolean;
 }
 
-/** What each connection's server turned out to lack, found out on its first sync. */
+/**
+ * What each connection's server turned out to lack, found out on its first
+ * sync after the plugin starts.
+ */
 const featuresByConnection = new Map<string, IssueFeatures>();
+
+const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true };
+
+function typeField(features: IssueFeatures) {
+  return features.types ? "issueType { name }" : "";
+}
 
 /**
  * An issue as a sync reads it: with its type, its parent and how many
@@ -89,13 +98,13 @@ const featuresByConnection = new Map<string, IssueFeatures>();
  */
 function syncFields(features: IssueFeatures) {
   return `${ISSUE_FIELDS}
-  ${features.types ? "issueType { name }" : ""}
+  ${typeField(features)}
   ${features.subIssues ? `parent { ${relatedFields(features)} parent { url } } subIssuesSummary { total }` : ""}
 `;
 }
 
 function relatedFields(features: IssueFeatures) {
-  return `${RELATED_FIELDS} ${features.types ? "issueType { name }" : ""}`;
+  return `${RELATED_FIELDS} ${typeField(features)}`;
 }
 
 function searchQuery(features: IssueFeatures) {
@@ -110,7 +119,10 @@ function searchQuery(features: IssueFeatures) {
 
 /**
  * The features a GraphQL error says the server lacks, or null when the
- * error is about something else.
+ * error is about something else. It reads GitHub's validation message,
+ * "Field 'issueType' doesn't exist on type 'Issue'", the same on GitHub.com
+ * and Enterprise Server: a server that words it otherwise fails the sync
+ * with its message rather than syncing flat.
  */
 function featuresWithout(features: IssueFeatures, error: unknown): IssueFeatures | null {
   const message = error instanceof Error ? error.message : "";
@@ -247,7 +259,11 @@ function toContextItem(issue: RelatedIssue, parentSourceId?: string): ConnectorC
   };
 }
 
-/** The sub-issues of each issue that has some, by issue id. */
+/**
+ * The sub-issues of each issue that has some, by issue id. Only a server
+ * that answered `subIssuesSummary` gets here, and GitHub added it with
+ * `subIssues`, so this query needs no fallback of its own.
+ */
 async function fetchSubIssues(client: GitHubClient, issues: GitHubIssue[], features: IssueFeatures) {
   const ids = issues.filter((issue) => (issue.subIssuesSummary?.total ?? 0) > 0).map((issue) => issue.id);
   const subIssues = new Map<string, RelatedIssue[]>();
@@ -294,7 +310,7 @@ interface SearchPage {
  */
 async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
   for (;;) {
-    const features = featuresByConnection.get(connectionId) ?? { types: true, subIssues: true };
+    const features = featuresByConnection.get(connectionId) ?? ALL_FEATURES;
     try {
       const page = await client.query<SearchPage>(searchQuery(features), {
         q: "is:issue is:open assignee:@me archived:false",

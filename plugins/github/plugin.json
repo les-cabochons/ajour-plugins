@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -10,6 +10,7 @@
     "connector": {
       "settle": true,
       "description": { "write": true, "maxLength": 65536 },
+      "comments": { "maxLength": 65536 },
       "processProfiles": [
         {
           "id": "matt-pocock-skills",
@@ -132,7 +133,7 @@
       "required": true,
       "secret": true,
       "placeholder": "Paste a personal access token",
-      "helpText": "Issues need the Issues permission set to Read and write, to close and reopen them and to write their descriptions back. Pull requests need read access to pull requests and the repositories, and read:org for team review requests. Reviewing them from Deck needs write access to pull requests."
+      "helpText": "Issues need the Issues permission set to Read and write, to close and reopen them, write their descriptions back and post comments. Pull requests need read access to pull requests and the repositories, and read:org for team review requests. Reviewing them from Deck needs write access to pull requests."
     },
     {
       "id": "include",

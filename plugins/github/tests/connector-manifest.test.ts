@@ -56,7 +56,16 @@ describe("connector manifest packaging contract", () => {
     },
   );
 
-  it("declares issues as a connector with settle, written descriptions, labels and comments, and pull requests as a code host", () => {
+  it("declares that its sync can list only changed items, and rejects one that isn't an object", () => {
+    expect(validManifest.capabilities.connector.changedSince).toEqual({});
+    for (const changedSince of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.changedSince = changedSince;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/changedSince/);
+    }
+  });
+
+  it("declares issues as a connector with settle, written descriptions, labels, comments and changed since, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
     expect(flags).toEqual({
@@ -65,6 +74,7 @@ describe("connector manifest packaging contract", () => {
       labels: {},
       // Issue comments list and post (ajour#1070), up to GitHub's body limit.
       comments: { maxLength: 65536 },
+      changedSince: {},
     });
     expect(rest).toEqual({ codeHost: {} });
   });
@@ -164,6 +174,8 @@ describe("network declaration", () => {
       { host: "{host}", pathPrefix: "/api/v3", keepBasePath: false },
     ]);
     expect(rest.endpoints.map((endpoint: { method: string; path: string }) => `${endpoint.method} ${endpoint.path}`)).toEqual([
+      // Changed since: the viewer's issues changed after a time (les-cabochons/ajour#1073).
+      "GET /issues",
       "GET /repos/*/*/activity",
       "GET /repos/*/*/compare/*",
       "GET /repos/*/*/contents/**",
@@ -228,7 +240,7 @@ describe("network declaration", () => {
   });
 
   it("lists only the headers the plugin sets, never the credential's", () => {
-    expect(validManifest.network.requestHeaders).toEqual(["Accept", "Content-Type", "User-Agent", "X-GitHub-Api-Version"]);
+    expect(validManifest.network.requestHeaders).toEqual(["Accept", "Content-Type", "If-None-Match", "User-Agent", "X-GitHub-Api-Version"]);
   });
 
   it("loads the plugin when needed", () => {

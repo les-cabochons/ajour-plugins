@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -10,6 +10,7 @@
     "connector": {
       "settle": true,
       "description": { "write": true, "maxLength": 65536 },
+      "changedSince": {},
       "comments": { "maxLength": 65536 },
       "processProfiles": [
         {
@@ -201,6 +202,7 @@
           { "host": "{host}", "pathPrefix": "/api/v3", "keepBasePath": false }
         ],
         "endpoints": [
+          { "method": "GET", "path": "/issues" },
           { "method": "GET", "path": "/repos/*/*/activity" },
           { "method": "GET", "path": "/repos/*/*/compare/*" },
           { "method": "GET", "path": "/repos/*/*/contents/**" },
@@ -241,7 +243,7 @@
         "endpoints": [{ "method": "POST", "path": "/graphql" }]
       }
     ],
-    "requestHeaders": ["Accept", "Content-Type", "User-Agent", "X-GitHub-Api-Version"]
+    "requestHeaders": ["Accept", "Content-Type", "If-None-Match", "User-Agent", "X-GitHub-Api-Version"]
   },
   "connectionAccess": [
     {

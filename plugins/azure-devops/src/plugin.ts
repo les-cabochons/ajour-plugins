@@ -318,16 +318,31 @@ async function validateWorkItems(connection: PluginConnection) {
 
 export const syncConnection: NonNullable<
   PluginModule["syncConnection"]
-> = async (connection, workItems = [], options) => {
+> = async (
+  connection,
+  workItems = [],
+  options?: { sourceIds?: string[]; changedSince?: string },
+) => {
   const azureConfig = buildAzureConfig(connection);
   const result = await syncAzureDevOpsConnection(
     azureConfig,
     workItems,
     options,
   );
+  // A changed-since sync reads the comments of the items it found changed
+  // only: a new comment changes its item. A parent returned only for
+  // context is open and not selectable.
+  const returned = new Set(
+    result.items
+      .filter((item) => item.selectable || item.stateDone)
+      .map((item) => item.sourceId),
+  );
+  const commentItems = options?.changedSince
+    ? workItems.filter((workItem) => returned.has(workItem.sourceId))
+    : workItems;
   return {
     ...result,
-    ...(await findAzureCommentFacts(azureConfig, workItems)),
+    ...(await findAzureCommentFacts(azureConfig, commentItems)),
   };
 };
 

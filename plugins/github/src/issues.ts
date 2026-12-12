@@ -13,6 +13,13 @@ import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } from "./github.ts";
 
 const SEARCH_PAGE_SIZE = 50;
+const CHANGED_PAGE_SIZE = 100;
+/**
+ * How many pages of changed issues a check lists before it gives up: GitHub
+ * still having more fails the check rather than report part of the list, and
+ * the next full sync reads them.
+ */
+const MAX_CHANGED_PAGES = 100;
 const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
@@ -360,7 +367,7 @@ interface SearchPage {
  */
 async function searchPage(client: GitHubClient, connectionId: string, after: string | null) {
   for (;;) {
-    const features = featuresByConnection.get(connectionId) ?? ALL_FEATURES;
+    const features = featuresOf(connectionId);
     try {
       const page = await client.query<SearchPage>(searchQuery(features), {
         q: "is:issue is:open assignee:@me archived:false",
@@ -392,7 +399,18 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string) 
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
 
-async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: IssueFeatures) {
+/**
+ * The issues `refs` name, read with the sync fields. A full sync's lookup of
+ * closed tracked issues skips any it can't read. A check's (`strict`) skips
+ * only an issue that no longer exists, and any other failure fails it, so
+ * the check never counts a part of its list as the whole.
+ */
+async function fetchIssues(
+  client: GitHubClient,
+  refs: IssueRef[],
+  features: IssueFeatures,
+  { strict = false }: { strict?: boolean } = {},
+) {
   const issues: GitHubIssue[] = [];
   for (let start = 0; start < refs.length; start += TRACKED_BATCH_SIZE) {
     const batch = refs.slice(start, start + TRACKED_BATCH_SIZE);
@@ -406,10 +424,12 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: Iss
       declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
       return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${syncFields(features)} } }`;
     });
+    const query = `query(${declarations.join(", ")}) { ${selections.join("\n")} }`;
     let data: Record<string, { issue: GitHubIssue | null } | null>;
     try {
-      data = await client.query(`query(${declarations.join(", ")}) { ${selections.join("\n")} }`, variables);
-    } catch {
+      data = strict ? await client.queryAllowingMissing(query, variables) : await client.query(query, variables);
+    } catch (error) {
+      if (strict) throw error;
       // A repository the token can no longer see fails the whole batch.
       // Retry one at a time so the others still report.
       if (batch.length > 1) {
@@ -426,27 +446,21 @@ async function fetchIssues(client: GitHubClient, refs: IssueRef[], features: Iss
 
 /**
  * Open issues assigned to the viewer that pass the connection's filters, plus
- * every issue Ajour tracks that closed, so Ajour archives it. GitHub issues
- * have no estimates, so there are no work item updates.
+ * every issue Ajour tracks that closed, so Ajour archives it; or, with
+ * `changedSince`, only those that changed. GitHub issues have no estimates,
+ * so there are no work item updates.
  */
 export async function syncIssues(
   config: GitHubConfig,
   connection: Pick<ConnectorPluginConnection, "id" | "label" | "tenantLabel">,
   workItems: ConnectorSyncWorkItem[],
+  options: { changedSince?: string } = {},
 ): Promise<ConnectorPluginSyncResult> {
   const client = new GitHubClient(config.connectionId);
-  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
-  const assigned = issues.filter((issue) =>
-    repositoryInScope(config, issue.repository.nameWithOwner),
-  );
-  const found = new Set(assigned.map((issue) => issue.url));
-  const missing = workItems.flatMap((workItem) => {
-    const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
-    return ref ? [ref] : [];
-  });
-  const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
-
-  const candidates = [...assigned, ...closed];
+  const candidates = options.changedSince
+    ? await fetchChangedIssues(client, config, options.changedSince)
+    : await fetchAssignedAndClosed(client, config, workItems);
+  const features = featuresOf(config.connectionId);
   const items = candidates.map((issue) => toCandidate(connection, issue));
   const budget = Math.max(0, Math.min(CONTEXT_BUDGET_BYTES, RESULT_BUDGET_BYTES - serializedBytes(items)));
   return {
@@ -454,6 +468,93 @@ export async function syncIssues(
     contextItems: contextItemsOf(candidates, await fetchSubIssues(client, candidates, features), budget),
     workItemUpdates: [],
   };
+}
+
+/** The features the connection's server turned out to have, as far as known. */
+function featuresOf(connectionId: string) {
+  return featuresByConnection.get(connectionId) ?? ALL_FEATURES;
+}
+
+/** A full sync's issues: the open ones assigned to the viewer, and the tracked ones that closed. */
+async function fetchAssignedAndClosed(client: GitHubClient, config: GitHubConfig, workItems: ConnectorSyncWorkItem[]) {
+  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
+  const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
+  const found = new Set(assigned.map((issue) => issue.url));
+  const missing = workItems.flatMap((workItem) => {
+    const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
+    return ref ? [ref] : [];
+  });
+  const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
+  return [...assigned, ...closed];
+}
+
+/**
+ * A check's issues (les-cabochons/ajour#1073): those assigned to the viewer
+ * that changed since the time, closed ones included so Ajour archives them,
+ * read with the same fields as a full sync. Issues that left the list wait
+ * for the next full sync. A check always follows a full sync, which found
+ * out what the server lacks.
+ */
+async function fetchChangedIssues(client: GitHubClient, config: GitHubConfig, since: string) {
+  const refs = (await listChangedIssues(client, config.connectionId, since)).filter((ref) =>
+    repositoryInScope(config, ref.repository),
+  );
+  return fetchIssues(client, refs, featuresOf(config.connectionId), { strict: true });
+}
+
+/** An issue as GitHub's REST API lists it, trimmed to what a check reads. */
+interface RestIssue {
+  number: number;
+  repository?: { full_name: string; archived?: boolean };
+  pull_request?: unknown;
+}
+
+/**
+ * The last changed-since answer per connection: the time it asked from,
+ * the first page's ETag and the issues of every page. A check from the same
+ * time sends the ETag, and a 304 answers these issues again. A worker that
+ * restarts asks again in full.
+ */
+const changedIssues = new Map<string, { since: string; etag: string; refs: IssueRef[] }>();
+
+/** Forgets the cached changed-since answers, as a restarted worker would. */
+export function forgetChangedIssues() {
+  changedIssues.clear();
+}
+
+/**
+ * The issues assigned to the viewer that changed at or after `since`, open
+ * or closed, pull requests left out (les-cabochons/ajour#1073).
+ */
+async function listChangedIssues(client: GitHubClient, connectionId: string, since: string): Promise<IssueRef[]> {
+  const cached = changedIssues.get(connectionId);
+  const known = cached?.since === since ? cached : undefined;
+  const refs: IssueRef[] = [];
+  let firstEtag: string | undefined;
+  for (let page = 1; page <= MAX_CHANGED_PAGES; page += 1) {
+    const answer = await client.restIfChanged<RestIssue[]>(
+      "/issues",
+      // Newest change first, so any change alters the first page and its ETag.
+      { filter: "assigned", state: "all", since, sort: "updated", direction: "desc", per_page: CHANGED_PAGE_SIZE, page },
+      page === 1 ? known?.etag : undefined,
+    );
+    if (answer.unchanged) return known?.refs ?? [];
+    if (page === 1) firstEtag = answer.etag;
+    // As the full sync's search, no pull request and no archived repository.
+    for (const issue of answer.value) {
+      if (!issue.pull_request && issue.repository && !issue.repository.archived)
+        refs.push({ repository: issue.repository.full_name, number: issue.number });
+    }
+    if (answer.value.length < CHANGED_PAGE_SIZE) break;
+    if (page === MAX_CHANGED_PAGES) {
+      throw new Error(
+        "Too many issues changed since the last full sync to list them all. The next full sync reads them.",
+      );
+    }
+  }
+  if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, refs });
+  else changedIssues.delete(connectionId);
+  return refs;
 }
 
 export function requireIssueRef(config: GitHubConfig, sourceId: string) {

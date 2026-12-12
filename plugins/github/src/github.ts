@@ -53,6 +53,8 @@ export class GitHubClient {
       body?: unknown;
       /** GitHub's media type. JSON unless the call reads a raw file. */
       accept?: string;
+      /** An ETag from an earlier answer: GitHub answers 304 when nothing changed. */
+      ifNoneMatch?: string;
     },
   ): Promise<GitHubResponse> {
     const hasBody = request.body !== undefined;
@@ -68,6 +70,7 @@ export class GitHubClient {
           "User-Agent": USER_AGENT,
           ...(host === "rest" ? { "X-GitHub-Api-Version": API_VERSION } : {}),
           ...(hasBody ? { "Content-Type": "application/json" } : {}),
+          ...(request.ifNoneMatch ? { "If-None-Match": request.ifNoneMatch } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
       });
@@ -112,6 +115,27 @@ export class GitHubClient {
     });
     await refuseUnlessOk(response);
     return (await response.json()) as T;
+  }
+
+  /**
+   * A REST read that may name an earlier answer's ETag: `unchanged` when
+   * GitHub answers 304, which costs no rate limit, or the JSON and the new
+   * ETag. A refusal throws with GitHub's status and message.
+   */
+  async restIfChanged<T>(
+    path: string,
+    query: Record<string, string | number>,
+    etag?: string,
+  ): Promise<{ unchanged: true } | { unchanged: false; value: T; etag?: string }> {
+    const response = await this.send("rest", {
+      method: "GET",
+      path,
+      query,
+      ...(etag ? { ifNoneMatch: etag } : {}),
+    });
+    if (response.status === 304) return { unchanged: true };
+    await refuseUnlessOk(response);
+    return { unchanged: false, value: (await response.json()) as T, etag: response.headers.etag };
   }
 
   /**

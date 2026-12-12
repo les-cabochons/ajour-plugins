@@ -256,6 +256,22 @@ first 100, with their colors, closed issues included
 (les-cabochons/ajour#1072). It reads them with the issue, so no extra call
 or permission is needed.
 
+### Changed since
+
+The manifest declares `changedSince`, so between full syncs Ajour can ask for
+only the issues that changed (les-cabochons/ajour#1073): about every minute
+while you watch the backlog, every 5 minutes while an agent works. The plugin
+lists `GET /issues?filter=assigned&state=all&since=…&sort=updated`, closed
+issues included, pull requests and archived repositories left out, then reads
+those issues with the full sync's GraphQL fields, so types and parents stay.
+It keeps the first page's ETag: the next check from the same time sends it as
+`If-None-Match`, and GitHub's 304, which costs no rate limit, stands for the
+same list. It lists every page; past 10,000 changed issues it fails the check
+rather than send part of them, and Ajour runs a full sync next. A GraphQL
+failure while it reads them fails the check too, so Ajour never counts it as
+fresh; only an issue deleted in between is left out. Full syncs still run at
+the connection's interval: only they see issues you were unassigned from.
+
 ### Descriptions
 
 The plugin declares `connector.description` with `write` and a `maxLength` of

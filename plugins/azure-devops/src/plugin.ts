@@ -20,6 +20,7 @@ import type {
   BacklogItemActivityResult,
 } from "./contract.ts";
 import { describeAzureItemTypes } from "./item-types.ts";
+import { readSpecTrees } from "./spec-trees.ts";
 import { readAzureDescription } from "./description-source.ts";
 import { writeAzureDescription } from "./description-write.ts";
 import {
@@ -327,14 +328,21 @@ export const syncConnection: NonNullable<
 > = async (
   connection,
   workItems = [],
-  options?: { sourceIds?: string[]; changedSince?: string },
+  options?: {
+    sourceIds?: string[];
+    changedSince?: string;
+    specTrees?: unknown;
+  },
 ) => {
   const azureConfig = buildAzureConfig(connection);
-  const result = await syncAzureDevOpsConnection(
-    azureConfig,
-    workItems,
-    options,
-  );
+  const specTrees = readSpecTrees(options?.specTrees);
+  const result = await syncAzureDevOpsConnection(azureConfig, workItems, {
+    ...(options?.sourceIds ? { sourceIds: options.sourceIds } : {}),
+    ...(options?.changedSince !== undefined
+      ? { changedSince: options.changedSince }
+      : {}),
+    ...(specTrees ? { specTrees } : {}),
+  });
   // A changed-since sync reads the comments of the items it found changed
   // only: a new comment changes its item. A parent returned only for
   // context is open and not selectable.

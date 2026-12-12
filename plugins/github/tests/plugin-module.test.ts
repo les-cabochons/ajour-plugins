@@ -463,6 +463,21 @@ describe.each([
     expect(received.every((request) => request.headers.authorization === BEARER)).toBe(true);
   });
 
+  it("reads just the issue a one-item sync names, with no search and no spec tree", async () => {
+    reset();
+
+    const result = await moduleExports.syncConnection!(connection(), [{ localWorkItemId: "b", sourceId: sourceId(8) }], {
+      sourceIds: [sourceId(8)],
+      specTrees: { rules: [{ treeTop: true }] },
+    } as never);
+
+    expect(result.items.map((item: any) => [item.externalId, item.stateDone, item.sourceId])).toEqual([
+      ["acme/api#8", true, sourceId(8)],
+    ]);
+    expect(urls()).toEqual([`POST ${graphqlUrl}`]);
+    expect(received[0]!.body.query).not.toContain("search(");
+  });
+
   it("lists the settle states, closes an open issue as not planned, and reopens it", async () => {
     reset();
 

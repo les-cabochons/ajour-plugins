@@ -266,9 +266,11 @@ doesn't exist on type 'Issue'".
 ### Labels
 
 The manifest declares `labels`, so each issue comes with its labels, the
-first 100, with their colors, closed issues included
+first 20, with their colors, closed issues included
 (les-cabochons/ajour#1072). It reads them with the issue, so no extra call
-or permission is needed.
+or permission is needed. Every read of an issue takes the same 20, as pull
+requests do, so an item and a spec rule see the same labels whichever read
+brought the issue; a spec label past the first 20 is not seen.
 
 ### Changed since
 
@@ -287,6 +289,62 @@ fresh; only an issue deleted in between, in a repository it still reads, is
 left out. A repository that is gone or that the token can no longer read
 fails the check. Full syncs still run at
 the connection's interval: only they see issues you were unassigned from.
+
+### Spec trees
+
+The manifest declares `specTrees` (les-cabochons/ajour#1076, Ajour's ADR
+0036). With a process profile on, Ajour sends the spec rules of the profiles
+on, per repository, and a full sync also returns the whole tree of each spec
+in scope as backlog items, whoever has its issues. A spec is in scope when it
+is open, in a repository the connection reads, and it is assigned to you, is
+the spec of an issue assigned to you (the nearest issue up its parents that
+is a spec), or was created by you. A spec an agent creates through Ajour's
+MCP server counts as yours, since the agent writes with your token.
+
+The plugin walks up the parents of your issues, then searches `author:@me`
+for your open issues: narrowed to the specs' labels when every rule is a
+label rule, or to their types (`type:`) when every rule is a type rule, and
+to the repositories (`repo:`) and owners (`user:`, which GitHub reads for
+an organization too) in "Only these organizations or repositories". A list
+of more than 20 splits over several searches: GitHub.com takes far longer
+searches, but Enterprise Server documents tighter limits on a search's
+length. "Never these" applies to the results. It then reads the sub-issues a
+level at a time, about a hundred sub-issues per query and the sub-issues of
+at most 40 issues. Each query asks for as many sub-issues per issue as the
+most any of its issues has, since GitHub charges the rate limit as if every
+list came full, and holds as many issues as keep it inside GitHub's limit of
+500,000 nodes, counted from what it asks for. A query of 40 parents asking
+for 100 sub-issues each costs about 120 points; asking for what they have
+brings a tree of 500 issues to about 15 to 30 points per full sync, of the
+token's 5,000 an hour that Deck's pull request syncs also use. A sub-issue in a
+repository the connection leaves out stays out with its own sub-issues, and
+the spec's own parent comes as context, never as a backlog item. A closed
+issue of a tree comes only when Ajour already tracks it, so Ajour archives
+it as done.
+
+Every tree comes whole or the sync fails, since Ajour reads an issue missing
+from a full sync as one that left its tree, and archives it. So the sync
+fails, and applies nothing, when a read of a parent or of one of your specs
+fails for any reason but the token not seeing the issue; when the trees hold
+more than 2,000 issues to return (open, or closed and tracked); when they
+hold more than 10,000 issues read, closed ones included; when the result is
+too large for Ajour; or when more than 1,000 open issues you created match a
+search, GitHub search's limit. After a failed full sync Ajour's last full
+sync time stays where it was, so every sync that comes due is a full sync
+again, and the changed-since checks stop: until the trees fit, or you turn
+the process profile off, the connection does not sync at all
+(les-cabochons/ajour#1129 would let the plugin send what it could read,
+with nothing archived).
+
+A changed-since check reads no tree: the trees refresh at the next full
+sync, and a check never removes one. Nor does a sync of named issues, such
+as a refresh or an upload of one item: it reads just those issues, whoever
+has them, with their parent and sub-issues as context, so it finds any issue
+the token can see in the repositories the connection reads, within "Only
+these" and "Never these". An issue that is gone, that the token can't see,
+or in a repository the connection leaves out comes back missing, and Ajour
+says the source didn't return it. An issue found this way that is neither
+yours nor in a spec tree leaves Backlog at the next full sync.
 
 ### Activity
 
@@ -390,8 +448,9 @@ connection's **Process** section, in order, with overrides per repository.
   or another ticket with an agent, because the kind decides.
 
 Both count Open as not started, Closed as done and Closed as not planned as
-dropped. Labels, sub-issues and the writes these profiles describe arrive in
-later plugin versions; until then the profiles only shape what Ajour shows.
+dropped. With either on, a full sync brings each spec's whole tree (see Spec
+trees). The writes these profiles describe arrive in later plugin versions;
+until then the profiles only shape what Ajour shows.
 
 ## Requirements
 

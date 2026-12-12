@@ -286,6 +286,12 @@ export function assertConnectorPluginManifest(manifest) {
     assertRecord(changedSince, "Connector manifest capabilities.connector.changedSince");
   }
 
+  // A full sync that brings the whole tree of each spec in scope (ajour#1076).
+  const specTrees = manifest.capabilities.connector?.specTrees;
+  if (specTrees !== undefined) {
+    assertRecord(specTrees, "Connector manifest capabilities.connector.specTrees");
+  }
+
   // Issue descriptions Ajour syncs, and with `write`, writes back.
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {

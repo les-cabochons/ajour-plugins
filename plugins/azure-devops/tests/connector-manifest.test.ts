@@ -144,6 +144,15 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
+  it("declares that its sync can list only changed items, and rejects one that isn't an object", () => {
+    expect(validManifest.capabilities.connector.changedSince).toEqual({});
+    for (const changedSince of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.changedSince = changedSince;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/changedSince/);
+    }
+  });
+
   it("declares the assign capability and rejects a non-boolean one", () => {
     expect(validManifest.capabilities.connector.assign).toBe(true);
 

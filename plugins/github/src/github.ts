@@ -18,9 +18,17 @@ const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
 
+/** One of the `errors` of a GraphQL answer. */
+export interface GraphQLError {
+  message: string;
+  type?: string;
+  /** The aliases and fields down to the one that failed. */
+  path?: (string | number)[];
+}
+
 interface GraphQLResponse<T> {
   data?: T;
-  errors?: { message: string; type?: string }[];
+  errors?: GraphQLError[];
 }
 
 /** The headers every request names. The manifest lists each, and the broker adds the bearer credential. */
@@ -53,6 +61,8 @@ export class GitHubClient {
       body?: unknown;
       /** GitHub's media type. JSON unless the call reads a raw file. */
       accept?: string;
+      /** An ETag from an earlier answer: GitHub answers 304 when nothing changed. */
+      ifNoneMatch?: string;
     },
   ): Promise<GitHubResponse> {
     const hasBody = request.body !== undefined;
@@ -68,6 +78,7 @@ export class GitHubClient {
           "User-Agent": USER_AGENT,
           ...(host === "rest" ? { "X-GitHub-Api-Version": API_VERSION } : {}),
           ...(hasBody ? { "Content-Type": "application/json" } : {}),
+          ...(request.ifNoneMatch ? { "If-None-Match": request.ifNoneMatch } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
       });
@@ -115,6 +126,27 @@ export class GitHubClient {
   }
 
   /**
+   * A REST read that may name an earlier answer's ETag: `unchanged` when
+   * GitHub answers 304, which costs no rate limit, or the JSON and the new
+   * ETag. A refusal throws with GitHub's status and message.
+   */
+  async restIfChanged<T>(
+    path: string,
+    query: Record<string, string | number>,
+    etag?: string,
+  ): Promise<{ unchanged: true } | { unchanged: false; value: T; etag?: string }> {
+    const response = await this.send("rest", {
+      method: "GET",
+      path,
+      query,
+      ...(etag ? { ifNoneMatch: etag } : {}),
+    });
+    if (response.status === 304) return { unchanged: true };
+    await refuseUnlessOk(response);
+    return { unchanged: false, value: (await response.json()) as T, etag: response.headers.etag };
+  }
+
+  /**
    * A file's raw bytes at a commit, as text; `missing` when the file is not
    * there, and `too large` when the broker refused an answer over its size
    * limit (8 MB). GitHub serves files up to 100 MB raw.
@@ -142,7 +174,7 @@ export class GitHubClient {
   }
 
   async query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-    return await this.answer<T>(query, variables, false);
+    return await this.answer<T>(query, variables, () => false);
   }
 
   /**
@@ -151,10 +183,26 @@ export class GitHubClient {
    * Any other error still fails the query.
    */
   async queryAllowingMissing<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-    return await this.answer<T>(query, variables, true);
+    return await this.answer<T>(query, variables, (error) => error.type === "NOT_FOUND");
   }
 
-  private async answer<T>(query: string, variables: Record<string, unknown>, allowMissing: boolean): Promise<T> {
+  /**
+   * A query that answers despite the errors `allow` accepts, given the
+   * answer's data. Any other error, or an answer with no data, fails it.
+   */
+  async queryAllowing<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    allow: (error: GraphQLError, data: T) => boolean,
+  ): Promise<T> {
+    return await this.answer<T>(query, variables, allow);
+  }
+
+  private async answer<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    allow: (error: GraphQLError, data: T) => boolean,
+  ): Promise<T> {
     const response = await this.send("graphql", { method: "POST", path: "/graphql", body: { query, variables } });
 
     if (response.status === 401) {
@@ -165,14 +213,15 @@ export class GitHubClient {
     }
 
     const payload = (await response.json()) as GraphQLResponse<T>;
-    const errors = (payload.errors ?? []).filter((error) => !(allowMissing && error.type === "NOT_FOUND"));
+    const data = payload.data;
+    const errors = (payload.errors ?? []).filter((error) => !(data && allow(error, data)));
     if (errors.length) {
       throw new Error(`GitHub: ${errors.map((error) => error.message).join(" ")}`);
     }
-    if (!payload.data) {
+    if (!data) {
       throw new Error("GitHub returned no data.");
     }
-    return payload.data;
+    return data;
   }
 }
 

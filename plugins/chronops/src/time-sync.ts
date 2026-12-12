@@ -277,12 +277,12 @@ function synced(change: TimeSyncChange, entry?: TimeSyncRemoteEntry): TimeSyncCh
   return entry === undefined ? { syncKey: change.syncKey, status: "synced" } : { syncKey: change.syncKey, status: "synced", entry };
 }
 
-function refused(round: Round, change: TimeSyncChange, message: string): TimeSyncChangeResult {
+function refused(round: Round, change: TimeSyncChange, message: string): Unsynced {
   round.counts.refused += 1;
   return { syncKey: change.syncKey, status: "refused", message: cut(message) };
 }
 
-function failed(round: Round, change: TimeSyncChange, message: string): TimeSyncChangeResult {
+function failed(round: Round, change: TimeSyncChange, message: string): Unsynced {
   round.counts.failed += 1;
   return { syncKey: change.syncKey, status: "failed", message: cut(message) };
 }
@@ -293,7 +293,7 @@ function failed(round: Round, change: TimeSyncChange, message: string): TimeSync
  * concurrent request with the same client reference, whose retry gets 200.
  * Anything else may work next round.
  */
-async function unsuccessful(round: Round, change: TimeSyncChange, response: AjourResponse) {
+async function unsuccessful(round: Round, change: TimeSyncChange, response: AjourResponse): Promise<Unsynced> {
   switch (response.status) {
     case 400:
     case 422: {
@@ -369,7 +369,17 @@ async function bringTo(round: Round, change: Upsert, stored: ChronopsTimeEntry) 
  * Ajour's values while it runs. One stopped since is answered as is: the
  * round's listing shows what stopped it.
  */
-async function start(round: Round, change: Upsert, kept?: string): Promise<TimeSyncChangeResult> {
+async function start(round: Round, change: Upsert): Promise<TimeSyncChangeResult> {
+  const started = await startTimer(round, change);
+  if (!("id" in started)) return started;
+  return started.endedAt === null ? bringTo(round, change, started) : synced(change, remoteEntry(started, round));
+}
+
+/**
+ * Sends the timer start with the note as its description, else `kept`, and
+ * answers the entry ChronOps holds under the key, or why the start failed.
+ */
+async function startTimer(round: Round, change: Upsert, kept?: string): Promise<ChronopsTimeEntry | Unsynced> {
   const { values } = change;
   const began = countBegan(values);
   const response = await send(round, {
@@ -385,8 +395,7 @@ async function start(round: Round, change: Upsert, kept?: string): Promise<TimeS
   });
   if (response.status !== 200) return unsuccessful(round, change, response);
   round.counts.started += 1;
-  const { timer } = parseChronopsTimerStart(await jsonBody(response));
-  return timer.endedAt === null ? bringTo(round, change, timer) : synced(change, remoteEntry(timer, round));
+  return parseChronopsTimerStart(await jsonBody(response)).timer;
 }
 
 /**
@@ -447,9 +456,10 @@ async function resume(round: Round, change: Upsert, remoteId: string) {
   const saved = await savedEntry(round, change, remoteId);
   const response = await send(round, { method: "DELETE", path: entryPath(saved?.id ?? remoteId) });
   if (!response.ok && response.status !== 404) return unsuccessful(round, change, response);
-  const started = await start(round, change, saved?.description);
-  // Only a finished entry that the delete removed goes back.
-  if (started.status === "synced" || saved?.endedAt == null || !response.ok) return started;
+  const started = await startTimer(round, change, saved?.description);
+  if ("id" in started) return started.endedAt === null ? bringTo(round, change, started) : synced(change, remoteEntry(started, round));
+  // Only a finished entry that the delete removed goes back, and only when the start failed.
+  if (saved?.endedAt == null || !response.ok) return started;
   return restore(round, change, saved, started);
 }
 

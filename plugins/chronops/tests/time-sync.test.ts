@@ -413,6 +413,32 @@ describe("syncTimeEntries syncs the note as the description", () => {
       });
     });
 
+    it("puts nothing back when the timer started and only the PATCH after it failed, and the retry brings that timer to Ajour's values", async () => {
+      const saved = held({ clientRef: "key-1", startedAt: "2026-11-12T14:00:00.000Z", minutes: 30, description: "Written in ChronOps" });
+      let patchFails = true;
+      const { ajour, fake } = await withFake({ entries: [saved] }, (forward) => (sent) =>
+        sent.method === "PATCH" && patchFails ? answer(503, { error: "unavailable" })(sent) : forward(sent),
+      );
+      const first = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      const [timer] = fake.entries();
+      expect(ajour.requests.map((sent) => [sent.method, sent.path])).toEqual([
+        ["GET", "/integration/entries"],
+        ["DELETE", `/integration/entries/${saved.id}`],
+        ["POST", startPath],
+        ["PATCH", `/integration/entries/${timer!.id}`],
+        ["GET", "/integration/entries"],
+      ]);
+      expect(first.results).toEqual([{ syncKey: "key-1", status: "failed", message: "ChronOps answered HTTP 503. Ajour tries again." }]);
+      expect(fake.entries()).toMatchObject([{ endedAt: null, clientRef: "key-1", description: "Written in ChronOps" }]);
+
+      patchFails = false;
+      const retry = await syncTimeEntries(connection, request([continued(saved.id)]));
+
+      expect(fake.entries()).toMatchObject([{ id: timer!.id, endedAt: null, startedAt: countingSince, description: "Written in ChronOps" }]);
+      expect(retry.results[0]).toMatchObject({ status: "synced", entry: { remoteId: timer!.id, running: true, countingSince } });
+    });
+
     const noAnswer: Responder = () => {
       throw requestError("network");
     };

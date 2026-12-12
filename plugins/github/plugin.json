@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -10,6 +10,94 @@
     "connector": {
       "settle": true,
       "description": { "write": true, "maxLength": 65536 },
+      "processProfiles": [
+        {
+          "id": "matt-pocock-skills",
+          "name": "Matt Pocock skills",
+          "description": "A spec from /to-spec sits at the top of a tree, and /to-tickets makes the backlog items under it. The triage labels say who has each one.",
+          "spec": { "treeTop": true },
+          "with": [
+            { "when": { "labels": ["ready-for-human"] }, "with": "you" },
+            { "when": { "labels": ["needs-info"] }, "with": "someoneElse" },
+            { "when": { "labels": ["ready-for-agent"] }, "with": "agent" },
+            { "when": { "assignee": "agent" }, "with": "agent" }
+          ],
+          "withChanges": {
+            "you": {
+              "addLabels": ["ready-for-human"],
+              "removeLabels": ["ready-for-agent", "needs-info"],
+              "assignee": "me"
+            },
+            "agent": {
+              "addLabels": ["ready-for-agent"],
+              "removeLabels": ["ready-for-human", "needs-info"]
+            },
+            "nobody": {
+              "removeLabels": [
+                "ready-for-agent",
+                "ready-for-human",
+                "needs-info"
+              ],
+              "assignee": "unassigned"
+            }
+          },
+          "reasonMarker": "Needs you:",
+          "stateBuckets": {
+            "Open": "notStarted",
+            "Closed": "done",
+            "Closed as not planned": "dropped"
+          },
+          "createAs": {
+            "spec": { "labels": ["ready-for-agent"] },
+            "item": { "labels": ["ready-for-agent"] }
+          },
+          "handoffPrompts": {
+            "spec": "/implement-spec {{item.url}}",
+            "item": "/implement {{item.url}}"
+          }
+        },
+        {
+          "id": "wayfinder",
+          "name": "Wayfinder",
+          "description": "A map labelled wayfinder:map is the spec, with its backlog items under it. A claimed grilling, prototype or wayfinder:task item is yours; a claimed research item is an agent's. Its kind decides who has it.",
+          "spec": { "labels": ["wayfinder:map"], "showAs": "Map" },
+          "with": [
+            {
+              "when": {
+                "labels": [
+                  "wayfinder:grilling",
+                  "wayfinder:prototype",
+                  "wayfinder:task"
+                ],
+                "assignee": "me"
+              },
+              "with": "you"
+            },
+            {
+              "when": { "labels": ["wayfinder:research"], "assignee": "me" },
+              "with": "agent"
+            },
+            {
+              "when": { "labels": ["wayfinder:research"], "assignee": "agent" },
+              "with": "agent"
+            }
+          ],
+          "withChanges": {
+            "you": { "assignee": "me" },
+            "agent": { "assignee": "me" },
+            "nobody": { "assignee": "unassigned" }
+          },
+          "stateBuckets": {
+            "Open": "notStarted",
+            "Closed": "done",
+            "Closed as not planned": "dropped"
+          },
+          "createAs": {
+            "spec": { "labels": ["wayfinder:map"] },
+            "item": { "labels": ["wayfinder:task"] }
+          }
+        }
+      ],
       "labels": {}
     },
     "codeHost": {}

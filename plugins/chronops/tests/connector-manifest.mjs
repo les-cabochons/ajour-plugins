@@ -125,7 +125,8 @@ export function assertProjectSourcePluginManifest(manifest) {
   assertString(manifest.iconSvg, "Plugin manifest iconSvg", { min: 1, max: 20000 });
   assertString(manifest.entrypoint, "Plugin manifest entrypoint", { min: 1, max: 240 });
 
-  // Ajour refuses timeSync without projectSource, and any option on timeSync.
+  // Ajour refuses timeSync without projectSource, and any option on timeSync
+  // but notes: true (les-cabochons/ajour#1101).
   assertRecord(manifest.capabilities, "Plugin manifest capabilities");
   const capabilities = Object.keys(manifest.capabilities);
   if (!capabilities.includes("projectSource") || capabilities.some((name) => name !== "projectSource" && name !== "timeSync")) {
@@ -134,8 +135,9 @@ export function assertProjectSourcePluginManifest(manifest) {
   assertRecord(manifest.capabilities.projectSource, "Plugin manifest capabilities.projectSource");
   if (manifest.capabilities.timeSync !== undefined) {
     assertRecord(manifest.capabilities.timeSync, "Plugin manifest capabilities.timeSync");
-    if (Object.keys(manifest.capabilities.timeSync).length > 0) {
-      throw new Error("Plugin manifest capabilities.timeSync takes no option.");
+    const { notes, ...others } = manifest.capabilities.timeSync;
+    if ((notes !== undefined && notes !== true) || Object.keys(others).length > 0) {
+      throw new Error("Plugin manifest capabilities.timeSync takes only notes: true.");
     }
   }
 

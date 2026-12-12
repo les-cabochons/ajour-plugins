@@ -6,7 +6,9 @@ Ajour through MineHunter's ChronOps Forwarder. Plugin API 4, capabilities
 (les-cabochons/ajour#685). Ajour keeps the projects in step with ChronOps
 and shows the budget next to the hours it knows. With the connection's Time
 entries switch on, Ajour also sends the person's time entries to ChronOps
-Time Entries and reads back the ones logged elsewhere. Time still goes to
+Time Entries and reads back the ones logged elsewhere. With its Send notes
+switch on too, each entry's note goes to ChronOps as its description, and a
+description written in ChronOps comes back as the note. Time still goes to
 the timesheet tool only through Commit and Submit week.
 
 ## Connection
@@ -72,6 +74,14 @@ Time entries starts off. While it is on, each round Ajour runs calls
 user's time zone. The plugin applies the changes in order, then lists the
 window.
 
+The manifest declares `"timeSync": { "notes": true }`
+(les-cabochons/ajour#1101), so the connection has a Send notes switch, off by
+default, under Time entries. While it is on, Ajour adds the entry's note to
+the values it sends, and the plugin maps it to the Time Entry's
+`description`, both ways. Ajour reads the description back only while the
+switch is on. An Ajour older than the one that reads notes refuses the
+option and won't load the plugin, so 0.6.0 needs that Ajour.
+
 ### Check rounds and the change marker
 
 Ajour asks every 5 seconds while its window shows (les-cabochons/ajour#843).
@@ -112,10 +122,11 @@ minutes, and no start. So:
   minute before now when that is earlier, since ChronOps refuses a start in
   the future. It lasts its minutes. ChronOps answers 201, or 200 when it
   already holds the entry Ajour created under that key, such as after a lost
-  answer. Ajour's values then win: the plugin PATCHes what differs.
+  answer. Ajour's values then win: the plugin PATCHes what differs. With a
+  note in the values, it goes as `description`.
 - **An edit** is a `PATCH /integration/entries/{id}` with only what differs
   from the values both sides last agreed on: the project, the task, the
-  minutes, and a new 09:00 start only when the day changed. So ChronOps keeps
+  description, the minutes, and a new 09:00 start only when the day changed. So ChronOps keeps
   a real start, such as a timer's, while the day stays the same. An edit
   answered 404 creates the entry again.
 - **A delete** is a `DELETE /integration/entries/{id}`. ChronOps deletes for
@@ -140,8 +151,9 @@ local date of its start, whole minutes, the project code as the project's
 remote id, the task name, `updatedAt`, and `clientRef` on Ajour's own
 entries only. A running timer has the minutes since its start and that start
 as `countingSince`. An entry whose project code or task Ajour can't hold is
-left out. The description, the owner's email and the work item never leave
-the plugin, and Ajour never sends a note. ChronOps lists at most 2,000
+left out. The description goes as the note, an empty one when ChronOps has
+none. The owner's email and the work item never leave the plugin. ChronOps
+lists at most 2,000
 entries, the newest first. A listing that long fails the round, since the
 entries it leaves out would look deleted to Ajour.
 
@@ -159,14 +171,14 @@ becomes share one sync key, so ChronOps sees a stop, not a delete and a new
 entry.
 
 - **A start** is a `POST /integration/entries/timer/start` with the sync key
-  as `clientRef`. ChronOps takes a start instant within 10 minutes of its
+  as `clientRef`, and the note as `description` when Ajour sends one. ChronOps takes a start instant within 10 minutes of its
   clock, so `countingSince` goes as `startedAt` when it is within 9 minutes
   of now. Otherwise the timer starts now, and a PATCH moves its start back to
   `countingSince`. The start stops whichever timer runs, such as the Azure
   DevOps extension's. A retry with the same client reference gets the timer
   the first start made, and stops nothing.
-- **An edit of the running entry** PATCHes the project and task that
-  changed, and the start once it moved by a minute or more. Both sides
+- **An edit of the running entry** PATCHes the project, task and
+  description that changed, and the start once it moved by a minute or more. Both sides
   compare in whole minutes, and ChronOps keeps microseconds, so seconds apart
   is the same start. A timer has no length, so the minutes never go. An edit
   answered 404 starts the timer again.
@@ -188,6 +200,27 @@ entry.
 A start whose answer was lost leaves a timer under the key. When Ajour saved
 the entry before the retry, the POST of the saved entry finds that timer, and
 the plugin stops it by id.
+
+### Notes
+
+With Send notes on, the values Ajour sends carry `note`, trimmed, at most
+4,000 characters:
+
+- **A note** goes as `description` on a create and a timer start. An edit
+  sends it only when it differs from the note both sides last agreed on. When
+  the agreed values hold no note, such as on the first round after Send notes
+  goes on, it is sent.
+- **An empty note** means the entry has none, so the description is cleared.
+- **No note** means Ajour doesn't say, so ChronOps keeps its description.
+  Ajour then takes that description as the note from the round's listing. So
+  turning Send notes on never wipes a description written in ChronOps.
+- **A note over 1,000 characters**, ChronOps' limit, counted as ChronOps
+  counts them, is `refused` without a request: "ChronOps takes a description
+  of at most 1,000 characters." Ajour shows it until the note changes.
+
+Every entry the plugin answers or lists carries the description as `note`,
+an empty one for a null description. One that ChronOps answers without a
+description carries no note, so Ajour keeps the one it has.
 
 ## Contract
 

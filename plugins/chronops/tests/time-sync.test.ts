@@ -107,6 +107,7 @@ describe("syncTimeEntries creates", () => {
       running: false,
       projectRemoteId: "ACME-SUP",
       taskName: "Billet #101 - Login",
+      note: "",
       updatedAt: NOW,
     };
     expect(result).toEqual({ results: [{ syncKey: "key-1", status: "synced", entry }], entries: [entry], cursor: expect.any(String) });
@@ -175,10 +176,133 @@ describe("syncTimeEntries creates", () => {
         running: false,
         projectRemoteId: "ACME-SUP",
         taskName: "Billet #101 - Login",
+        // Ajour sent no note, so ChronOps keeps the description.
+        note: "Private words",
         updatedAt: NOW,
       },
     });
     expect(fake.entries()).toHaveLength(1);
+  });
+});
+
+// With Send notes on, Ajour's note is the ChronOps description
+// (les-cabochons/ajour#1101). A note Ajour leaves out keeps the description.
+describe("syncTimeEntries syncs the note as the description", () => {
+  it("sends the note on a create, and answers the description as the note", async () => {
+    const { ajour, fake } = await withFake();
+    const result = await syncTimeEntries(connection, request([upsert("key-1", values({ note: "Fixed the login redirect" }))]));
+
+    expect(ajour.requests[0]?.body).toEqual({
+      workdayProject: "ACME-SUP",
+      task: "Billet #101 - Login",
+      description: "Fixed the login redirect",
+      startedAt: "2026-11-10T14:00:00.000Z",
+      minutes: 90,
+      clientRef: "key-1",
+    });
+    expect(fake.entries()[0]).toMatchObject({ description: "Fixed the login redirect" });
+    expect(result.results[0]).toMatchObject({ status: "synced", entry: { note: "Fixed the login redirect" } });
+  });
+
+  it("sends the note on a timer start", async () => {
+    const { ajour, fake } = await withFake();
+    const countingSince = "2026-11-12T17:56:00.000Z";
+    const running = values({ localDate: "2026-11-12", minutes: 4, running: true, countingSince, note: "Pairing on the export" });
+    const result = await syncTimeEntries(connection, request([upsert("key-1", running)]));
+
+    expect(ajour.requests[0]).toMatchObject({
+      method: "POST",
+      path: "/integration/entries/timer/start",
+      body: { workdayProject: "ACME-SUP", task: "Billet #101 - Login", description: "Pairing on the export", clientRef: "key-1", startedAt: countingSince },
+    });
+    expect(fake.entries()[0]).toMatchObject({ endedAt: null, description: "Pairing on the export" });
+    expect(result.results[0]).toMatchObject({ status: "synced", entry: { running: true, note: "Pairing on the export" } });
+  });
+
+  it("edits the description when the note changed since the values both sides agreed on, and clears it for an empty note", async () => {
+    const entry = held({ clientRef: "key-1", startedAt: "2026-11-10T15:17:00.000Z" });
+    const { ajour, fake } = await withFake({ entries: [entry] });
+    const edit = upsert("key-1", values({ note: "Login redirect, with tests" }), { remoteId: entry.id, agreed: values({ note: "Private words" }) });
+    const result = await syncTimeEntries(connection, request([edit]));
+
+    expect(ajour.requests[0]).toMatchObject({ method: "PATCH", body: { description: "Login redirect, with tests" } });
+    expect(result.results[0]).toMatchObject({ status: "synced", entry: { minutes: 90, note: "Login redirect, with tests" } });
+
+    const cleared = upsert("key-1", values({ note: "" }), { remoteId: entry.id, agreed: values({ note: "Login redirect, with tests" }) });
+    await syncTimeEntries(connection, request([cleared]));
+    expect(ajour.requests[2]).toMatchObject({ method: "PATCH", body: { description: "" } });
+    expect(fake.entries()[0]).toMatchObject({ description: "" });
+  });
+
+  it("edits no description when the note is the agreed one", async () => {
+    const entry = held({ clientRef: "key-1", startedAt: "2026-11-10T15:17:00.000Z" });
+    const { ajour } = await withFake({ entries: [entry] });
+    const edit = upsert("key-1", values({ minutes: 120, note: "Private words" }), { remoteId: entry.id, agreed: values({ note: "Private words" }) });
+    await syncTimeEntries(connection, request([edit]));
+
+    expect(ajour.requests[0]).toMatchObject({ method: "PATCH", body: { minutes: 120 } });
+    expect(ajour.requests[0]?.body).not.toHaveProperty("description");
+  });
+
+  it("sends the note on an edit when the agreed values hold none, as on the first round after Send notes goes on", async () => {
+    const entry = held({ clientRef: "key-1", startedAt: "2026-11-10T15:17:00.000Z", description: "" });
+    const { ajour, fake } = await withFake({ entries: [entry] });
+    const edit = upsert("key-1", values({ note: "Written in Ajour" }), { remoteId: entry.id, agreed: values() });
+    await syncTimeEntries(connection, request([edit]));
+
+    expect(ajour.requests[0]).toMatchObject({ method: "PATCH", body: { description: "Written in Ajour" } });
+    expect(fake.entries()[0]).toMatchObject({ description: "Written in Ajour" });
+  });
+
+  it("edits the running entry's description", async () => {
+    const countingSince = "2026-11-12T16:00:00.000Z";
+    const timer = held({ clientRef: "key-1", startedAt: countingSince, endedAt: null, description: "" });
+    const { ajour, fake } = await withFake({ entries: [timer] });
+    const running = { localDate: "2026-11-12", minutes: 120, running: true, countingSince };
+    const edit = upsert("key-1", values({ ...running, note: "Now on the export" }), { remoteId: timer.id, agreed: values({ ...running, note: "" }) });
+    await syncTimeEntries(connection, request([edit]));
+
+    expect(ajour.requests[0]).toMatchObject({ method: "PATCH", body: { description: "Now on the export" } });
+    expect(fake.entries()[0]).toMatchObject({ endedAt: null, description: "Now on the export" });
+  });
+
+  it("refuses a note over ChronOps' 1,000 characters without a request, and counts characters as ChronOps does", async () => {
+    const { ajour, fake } = await withFake();
+    const result = await syncTimeEntries(
+      connection,
+      request([
+        upsert("key-1", values({ note: "x".repeat(1001) })),
+        upsert("key-2", values({ localDate: "2026-11-12", minutes: 4, running: true, countingSince: "2026-11-12T17:56:00.000Z", note: "x".repeat(1001) })),
+        // 1,000 characters of two UTF-16 units each: ChronOps counts characters, so it takes them.
+        upsert("key-3", values({ note: "😀".repeat(1000) })),
+      ]),
+    );
+
+    const message = "ChronOps takes a description of at most 1,000 characters.";
+    expect(result.results).toMatchObject([
+      { syncKey: "key-1", status: "refused", message },
+      { syncKey: "key-2", status: "refused", message },
+      { syncKey: "key-3", status: "synced" },
+    ]);
+    expect(ajour.requests.map((sent) => sent.method)).toEqual(["POST", "GET"]);
+    expect(fake.entries()).toHaveLength(1);
+  });
+
+  it("leaves the description alone when Ajour sends no note, on an edit and on a stop", async () => {
+    const entry = held({ clientRef: "key-1", startedAt: "2026-11-10T15:17:00.000Z" });
+    const timer = held({ clientRef: "key-2", startedAt: "2026-11-12T16:00:00.000Z", endedAt: null, description: "Timer words" });
+    const { ajour, fake } = await withFake({ entries: [entry, timer] });
+    const edit = upsert("key-1", values({ minutes: 60 }), { remoteId: entry.id, agreed: values({ note: "Private words" }) });
+    const today = { localDate: "2026-11-12" };
+    const stop = upsert("key-2", values({ ...today, minutes: 120 }), {
+      remoteId: timer.id,
+      agreed: values({ ...today, minutes: 119, running: true, countingSince: "2026-11-12T16:00:00.000Z" }),
+    });
+    const result = await syncTimeEntries(connection, request([edit, stop]));
+
+    expect(ajour.requests.map((sent) => sent.body).filter((body) => body !== undefined && "description" in (body as object))).toEqual([]);
+    expect(fake.entries().map((stored) => stored.description).sort()).toEqual(["Private words", "Timer words"]);
+    expect(result.results).toMatchObject([{ entry: { note: "Private words" } }, { entry: { note: "Timer words" } }]);
   });
 });
 
@@ -332,6 +456,7 @@ describe("syncTimeEntries runs the ChronOps timer", () => {
       countingSince,
       projectRemoteId: "ACME-SUP",
       taskName: "Billet #101 - Login",
+      note: "",
       updatedAt: NOW,
     };
     expect(result).toEqual({ results: [{ syncKey: "key-1", status: "synced", entry }], entries: [entry], cursor: expect.any(String) });
@@ -443,6 +568,7 @@ describe("syncTimeEntries runs the ChronOps timer", () => {
       running: false,
       projectRemoteId: "ACME-SUP",
       taskName: "Billet #101 - Login",
+      note: "Private words",
       updatedAt: NOW,
     };
     expect(result).toEqual({ results: [{ syncKey: "key-1", status: "synced", entry }], entries: [entry], cursor: expect.any(String) });
@@ -585,6 +711,7 @@ describe("syncTimeEntries runs the ChronOps timer", () => {
         countingSince: "2026-11-12T17:52:00.000Z",
         projectRemoteId: "ACME-SUP",
         taskName: "Billet #102 - Export CSV",
+        note: "",
         updatedAt: NOW,
       },
     ]);
@@ -689,6 +816,7 @@ describe("syncTimeEntries lists the window", () => {
           countingSince: "2026-11-12T14:05:00.000Z",
           projectRemoteId: "ACME-SUP",
           taskName: "Billet #102 - Export CSV",
+          note: "Private words",
           updatedAt: "2026-11-12T14:05:00.000Z",
         },
         {
@@ -699,6 +827,7 @@ describe("syncTimeEntries lists the window", () => {
           running: false,
           projectRemoteId: "ACME-SUP",
           taskName: "Billet #101 - Login",
+          note: "Private words",
           updatedAt: "2026-11-10T20:00:00.000Z",
         },
         {
@@ -708,11 +837,36 @@ describe("syncTimeEntries lists the window", () => {
           running: false,
           projectRemoteId: "GLOBEX-INT",
           taskName: "Réunion d'équipe",
+          note: "Private words",
           updatedAt: "2026-11-10T20:00:00.000Z",
         },
       ],
     });
-    expect(JSON.stringify(result)).not.toMatch(/Private words|marie/);
+    // The description is the note, which Ajour reads only with Send notes on. The owner's email never leaves.
+    expect(JSON.stringify(result)).not.toMatch(/marie/);
+  });
+
+  it("with an empty note for a null description, and no note when ChronOps leaves the description out", async () => {
+    const listed = (id: string, description: unknown) => ({
+      id,
+      ownerEmail: OWNER,
+      workdayProject: "ACME-SUP",
+      task: "Billet #101 - Login",
+      ...(description === undefined ? {} : { description }),
+      startedAt: "2026-11-10T14:00:00.000Z",
+      endedAt: "2026-11-10T15:30:00.000Z",
+      minutes: 90,
+      source: "grafana",
+      workItem: null,
+      clientRef: null,
+      updatedAt: "2026-11-10T20:00:00.000Z",
+    });
+    vi.stubGlobal("ajour", createFakeAjour(answer(200, [listed("e-null", null), listed("e-missing", undefined)])));
+    const result = await syncTimeEntries(connection, request([]));
+
+    expect(result.entries[0]).toMatchObject({ remoteId: "e-null", note: "" });
+    expect(result.entries[1]).toMatchObject({ remoteId: "e-missing" });
+    expect(result.entries[1]).not.toHaveProperty("note");
   });
 
   it("fails the whole round when the token is refused or the listing fails", async () => {

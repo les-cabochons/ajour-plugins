@@ -54,6 +54,12 @@ const AJOUR_SOURCE = "ajour";
  */
 const PACE = { burst: 10, perSecond: 8 } as const;
 
+/**
+ * The longest description ChronOps takes, in characters as it counts them:
+ * code points, after trimming. Ajour sends a note of up to 4,000.
+ */
+const MAX_DESCRIPTION = 1000;
+
 /** Ajour keeps no start time, so a new entry starts at this hour on its day. */
 const STAND_IN_HOUR = 9;
 
@@ -74,6 +80,7 @@ const INSTANT_REACH_MS = 10 * 60_000 - CLOCK_MARGIN_MS;
 /** What the user reads for a change that failed or waits. Ajour sends it again next round. */
 const MESSAGES = {
   future: "ChronOps takes no entry on a day after today. Ajour sends it on its day.",
+  longNote: "ChronOps takes a description of at most 1,000 characters.",
   unreachable: "ChronOps could not be reached. Ajour tries again.",
   brokerLimit: "Ajour sent ChronOps too many requests at once. Ajour tries again.",
   rateLimited: "ChronOps rate limited Ajour. Ajour tries again.",
@@ -86,7 +93,7 @@ type Upsert = Extract<TimeSyncChange, { kind: "upsert" }>;
 type Delete = Extract<TimeSyncChange, { kind: "delete" }>;
 
 /** The values ChronOps holds of an entry, which a PATCH can change. */
-type Compared = Pick<TimeSyncEntryValues, "localDate" | "minutes" | "countingSince" | "projectRemoteId" | "taskName">;
+type Compared = Pick<TimeSyncEntryValues, "localDate" | "minutes" | "countingSince" | "projectRemoteId" | "taskName" | "note">;
 
 /** What one round did, for its wide event. Counts only, never names. */
 interface Counts {
@@ -134,6 +141,12 @@ async function send(round: Round, request: ForwarderRequest) {
 
 const entryPath = (id: string) => `${ENTRIES}/${encodeURIComponent(id)}`;
 
+/**
+ * The description a create or a timer start sends: the note, when Ajour
+ * sends one. Without it, ChronOps leaves the description empty.
+ */
+const described = (values: TimeSyncEntryValues) => (values.note === undefined ? {} : { description: values.note });
+
 /** Whether a text fits one of Ajour's bounds, as Ajour checks it: trimmed, 1 to `max` characters. */
 function fits(text: string, max: number) {
   const length = text.trim().length;
@@ -172,6 +185,7 @@ function remoteEntry(entry: ChronopsTimeEntry, round: Round): TimeSyncRemoteEntr
     ...(ended === null ? { countingSince: new Date(started).toISOString() } : {}),
     projectRemoteId: entry.workdayProject,
     taskName: entry.task,
+    ...(entry.description === undefined ? {} : { note: entry.description }),
     updatedAt: new Date(Date.parse(entry.updatedAt)).toISOString(),
   };
 }
@@ -223,15 +237,18 @@ function startMoved(values: TimeSyncEntryValues, from: Partial<Compared> | undef
 
 /**
  * The PATCH body that brings ChronOps from `from` to Ajour's `values`: the
- * project and task that differ, then for a saved entry the minutes, and a
- * stand-in start only when the day differs, so ChronOps keeps the real start
- * it has. A timer has no length yet, so for a running entry it is the start
- * that moves to `countingSince`. A field `from` leaves out is sent.
+ * project, task and description that differ, then for a saved entry the
+ * minutes, and a stand-in start only when the day differs, so ChronOps keeps
+ * the real start it has. A timer has no length yet, so for a running entry
+ * it is the start that moves to `countingSince`. A field `from` leaves out
+ * is sent. The description goes only when Ajour sends a note: without one,
+ * ChronOps keeps the description it has.
  */
 function patchBody(values: TimeSyncEntryValues, from: Partial<Compared> | undefined, round: Round) {
   const body: Record<string, string | number> = {};
   if (from?.projectRemoteId !== values.projectRemoteId) body["workdayProject"] = values.projectRemoteId;
   if (from?.taskName !== values.taskName) body["task"] = values.taskName;
+  if (values.note !== undefined && from?.note !== values.note) body["description"] = values.note;
   if (values.running) {
     if (startMoved(values, from)) body["startedAt"] = iso(countBegan(values));
     return body;
@@ -300,6 +317,7 @@ async function create(round: Round, change: Upsert, realStart?: number): Promise
     json: {
       workdayProject: values.projectRemoteId,
       task: values.taskName,
+      ...described(values),
       startedAt,
       minutes: values.minutes,
       clientRef: change.syncKey,
@@ -345,6 +363,7 @@ async function start(round: Round, change: Upsert): Promise<TimeSyncChangeResult
     json: {
       workdayProject: values.projectRemoteId,
       task: values.taskName,
+      ...described(values),
       clientRef: change.syncKey,
       ...(withinReach(began) ? { startedAt: iso(began) } : {}),
     },
@@ -505,6 +524,8 @@ async function apply(round: Round, change: TimeSyncChange, today: string): Promi
     if (change.kind === "delete") return await remove(round, change);
     // Ajour waits for the day, so this only guards a stand-in start ChronOps would put on today.
     if (change.values.localDate > today) return failed(round, change, MESSAGES.future);
+    // ChronOps would refuse it, so no request goes until the note changes.
+    if ([...(change.values.note?.trim() ?? "")].length > MAX_DESCRIPTION) return refused(round, change, MESSAGES.longNote);
     return await upsert(round, change);
   } catch (error) {
     if (!(error instanceof ChronopsUnavailable)) throw error;

@@ -1,12 +1,12 @@
 {
   "name": "@les-cabochons/ajp-chronops",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "packageManager": "pnpm@10.7.0",
   "ajour": {
-    "description": "Bring your ChronOps projects, tasks and budgets into Ajour through MineHunter's ChronOps Forwarder, and keep your time entries in ChronOps with Time entries on.",
+    "description": "Bring your ChronOps projects, tasks and budgets into Ajour through MineHunter's ChronOps Forwarder, and keep your time entries in ChronOps with Time entries on, their notes as descriptions with Send notes on.",
     "features": [
       "project-source",
       "time-sync"
@@ -42,7 +42,7 @@
     "verify": "corepack pnpm test && corepack pnpm typecheck"
   },
   "devDependencies": {
-    "@ajour/plugin-sdk": "file:../../vendor/ajour-plugin-sdk-0.3.0.tgz",
+    "@ajour/plugin-sdk": "file:../../vendor/ajour-plugin-sdk-0.5.0.tgz",
     "@types/node": "^22.13.10",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",

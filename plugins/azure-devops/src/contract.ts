@@ -192,6 +192,8 @@ export interface ConnectorSettleWriteResult {
   stateCategory?: string;
   stateDone?: boolean;
   priority?: ConnectorPriorityLevel;
+  /** The tracker's id for the change, also on its activity changes. */
+  revision?: string;
 }
 
 export interface ConnectorPluginSyncResult {
@@ -772,4 +774,35 @@ export interface BacklogWriteDescriptionResult {
   outcome: "written" | "conflict";
   /** The description after the write, or as it is in a conflict. */
   description: ConnectorSyncedDescription;
+}
+
+/**
+ * Mirrors packages/shared/backlog-activity.ts (les-cabochons/ajour#1086):
+ * `listItemActivity`, declared as `capabilities.connector.activity`.
+ */
+export interface BacklogItemActivityRequest {
+  sourceId: string;
+  /** 1 to 100: how many of the newest changes to answer. */
+  limit: number;
+}
+
+export interface BacklogActivityChange {
+  /** Unique within the item. */
+  id: string;
+  kind: "created" | "state" | "assignee";
+  /** ISO 8601. */
+  at: string;
+  /** Who made it, in the id space of comment authors. */
+  actor?: BacklogPerson;
+  /** States, or people by display name. Absent means none. */
+  from?: string;
+  to?: string;
+  /** The revision a settle write answered for the write that made it. */
+  revision?: string;
+}
+
+export interface BacklogItemActivityResult {
+  viewer?: BacklogPerson;
+  /** Newest first, at most `limit`. */
+  changes: BacklogActivityChange[];
 }

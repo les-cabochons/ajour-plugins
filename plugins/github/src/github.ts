@@ -614,8 +614,11 @@ export function toPullRequestFacts(
   };
 }
 
-/** GitHub's labels, trimmed to what Ajour accepts: 100 names of 200 characters, six-digit colors. */
-function toLabels(nodes: { name: string; color: string }[]) {
+/**
+ * GitHub's labels on a pull request or an issue, trimmed to what Ajour
+ * accepts: 100 names of 200 characters, six-digit colors.
+ */
+export function toLabels(nodes: { name: string; color: string }[]) {
   return nodes.flatMap((label) => {
     const name = label.name.trim().slice(0, 200);
     if (!name) return [];

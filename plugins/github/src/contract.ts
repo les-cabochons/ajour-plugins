@@ -481,6 +481,8 @@ export interface ConnectorImportCandidateInput {
   /** True for a closed issue. Ajour archives done items. */
   stateDone?: boolean;
   assignedTo?: string;
+  /** With `connector.labels`: the item's labels, at most 100; `color` is six hex digits without "#". */
+  labels?: { name: string; color?: string }[];
   priority?: ConnectorPriorityLevel;
   originalEstimateHours?: number;
   remainingEstimateHours?: number;

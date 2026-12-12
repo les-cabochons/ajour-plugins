@@ -275,6 +275,12 @@ export function assertConnectorPluginManifest(manifest) {
   for (const name of capabilityNames) {
     assertRecord(manifest.capabilities[name], "Connector manifest capabilities." + name);
   }
+  // Each issue's labels, sent with every sync.
+  const labels = manifest.capabilities.connector?.labels;
+  if (labels !== undefined) {
+    assertRecord(labels, "Connector manifest capabilities.connector.labels");
+  }
+
   // Issue descriptions Ajour syncs, and with `write`, writes back.
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {

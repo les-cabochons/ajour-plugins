@@ -333,6 +333,11 @@ export function assertConnectorPluginManifest(manifest) {
     manifest.capabilities.connector?.itemTypes,
     "Connector manifest capabilities.connector.itemTypes",
   );
+  // Each work item's System.Tags, sent with every sync.
+  const labels = manifest.capabilities.connector?.labels;
+  if (labels !== undefined) {
+    assertRecord(labels, "Connector manifest capabilities.connector.labels");
+  }
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {
     assertRecord(description, "Connector manifest capabilities.connector.description");

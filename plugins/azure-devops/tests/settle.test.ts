@@ -170,6 +170,30 @@ describe("Azure DevOps state categories in sync", () => {
     ]);
   });
 
+  it("sends a done item's tags, since a triage tag can outlive Done", async () => {
+    fakeAzureDevOps({
+      items: {
+        2: task("Closed in the query", "Closed", { "System.Tags": "ready-for-agent" }),
+        3: task("Removed outside the query", "Removed", { "System.Tags": "Flow-X; ready-for-human" }),
+      },
+      queryIds: [2],
+    });
+
+    const result = await syncAzureDevOpsConnection(buildConnection(), [
+      { localWorkItemId: "b", sourceId: sourceId(2) },
+      { localWorkItemId: "c", sourceId: sourceId(3) },
+    ]);
+
+    expect(
+      result.items
+        .filter((item) => item.stateDone)
+        .map((item) => [item.sourceId, item.labels]),
+    ).toEqual([
+      [sourceId(2), [{ name: "ready-for-agent" }]],
+      [sourceId(3), [{ name: "Flow-X" }, { name: "ready-for-human" }]],
+    ]);
+  });
+
   it("falls back to state names when the work item type's states can't be loaded", async () => {
     fakeAzureDevOps({
       items: {

@@ -123,9 +123,15 @@ export const setFileViewed: NonNullable<PluginModule["setFileViewed"]> = async (
 export const getPullRequestVersions: NonNullable<PluginModule["getPullRequestVersions"]> = async (connection, request) =>
   await readVersions(new GitHubClient(connection.id), request);
 
-/** Issues assigned to you, as backlog items. */
-export const syncConnection: NonNullable<PluginModule["syncConnection"]> = async (connection, workItems = []) =>
-  await syncIssues(buildGitHubConfig(connection), connection, workItems);
+/**
+ * Issues assigned to you, as backlog items. With `changedSince`, only those
+ * that changed after it (les-cabochons/ajour#1073).
+ */
+export const syncConnection: NonNullable<PluginModule["syncConnection"]> = async (
+  connection,
+  workItems = [],
+  options?: { sourceIds?: string[]; changedSince?: string },
+) => await syncIssues(buildGitHubConfig(connection), connection, workItems, { changedSince: options?.changedSince });
 
 export const listSettleStates: NonNullable<PluginModule["listSettleStates"]> = async (connection, request) =>
   await listIssueSettleStates(buildGitHubConfig(connection), request.sourceId);

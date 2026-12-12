@@ -202,6 +202,18 @@ The tags are split on `;` and trimmed, each kept once ignoring case, as Azure
 DevOps compares them, and capped at 100. Tags have no color. An untagged item
 sends an empty list. Reading tags needs only Work Items (Read).
 
+## Changed since
+
+The manifest declares `changedSince`, so between full syncs Ajour can ask for
+only the work items that changed (les-cabochons/ajour#1073): about every
+minute while you watch the backlog, every 5 minutes while an agent works. The
+plugin adds `[System.ChangedDate] >= '<time>'` to its WIQL query, with
+`timePrecision=true` so the time counts to the second, and reads only the
+items it returns: the comments and done states of the others wait for the
+next full sync, which still runs at the connection's interval. Azure DevOps
+answers a throttled request with `Retry-After` or `X-RateLimit-Delay`, and
+Ajour then keeps the connection to its interval.
+
 ## Descriptions
 
 Each sync sends a work item's full description as `description`, beside the

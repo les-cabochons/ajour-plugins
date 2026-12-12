@@ -350,16 +350,31 @@ function buildWorkItemTypeFilter() {
 
 function buildBaseWiqlQuery(
   queryScope: AzureDevOpsConnectionInput["queryScope"],
+  changedSince?: string,
 ) {
   const assignedClause =
     queryScope === "assigned_to_me" ? "\n  AND [System.AssignedTo] = @Me" : "";
+  const changedClause = changedSince
+    ? `\n  AND [System.ChangedDate] >= '${changedSince}'`
+    : "";
 
   return `SELECT [System.Id]
 FROM WorkItems
 WHERE (
       ${buildWorkItemTypeFilter()}
-  )${assignedClause}
+  )${assignedClause}${changedClause}
 ORDER BY [System.ChangedDate] DESC`;
+}
+
+/**
+ * The time a changed-since sync asks from, as WIQL reads it: an ISO time,
+ * rebuilt so nothing else reaches the query.
+ */
+function wiqlTime(changedSince: string) {
+  const time = new Date(changedSince);
+  if (Number.isNaN(time.getTime()))
+    throw new Error(`"${changedSince}" is not a time Azure DevOps can query.`);
+  return time.toISOString();
 }
 
 /** What `ajour.http` answers. */
@@ -531,13 +546,19 @@ function projectQueryPath(organizationUrl: string) {
 async function executeWiqlQuery(
   config: AzureDevOpsConnectionInput,
   query: string,
+  /** Compare dates to the second, not the day, as a changed-since sync needs. */
+  timePrecision = false,
 ): Promise<number[]> {
   const response = await requestAzureDevOps<AzureWiqlResponse>(
     config,
     projectQueryPath(config.organizationUrl),
     {
       method: "POST",
-      query: { $top: 200, "api-version": "7.1" },
+      query: {
+        $top: 200,
+        ...(timePrecision ? { timePrecision: true } : {}),
+        "api-version": "7.1",
+      },
       body: JSON.stringify({ query }),
     },
   );
@@ -1132,6 +1153,7 @@ async function fetchAzureDevOpsSyncContext(
   config: AzureDevOpsConnectionInput,
   localSourceIds: ReadonlyMap<number, string> = new Map(),
   sourceIds?: string[],
+  changedSince?: string,
 ): Promise<AzureDevOpsSyncContext> {
   const resolver = createStateCategoryResolver(config, requestAzureDevOps);
   const fields = await resolveMappedFields(config);
@@ -1144,7 +1166,13 @@ async function fetchAzureDevOpsSyncContext(
           );
         return id;
       })
-    : await executeWiqlQuery(config, buildBaseWiqlQuery(config.queryScope));
+    : changedSince
+      ? await executeWiqlQuery(
+          config,
+          buildBaseWiqlQuery(config.queryScope, wiqlTime(changedSince)),
+          true,
+        )
+      : await executeWiqlQuery(config, buildBaseWiqlQuery(config.queryScope));
   if (baseIds.length === 0) {
     return {
       items: [],
@@ -1650,16 +1678,42 @@ async function findDoneWorkItems(
   return doneItems;
 }
 
+/** Ajour's items among the sync's answer, by source id. */
+export function changedWorkItems(
+  workItems: ConnectorSyncWorkItem[],
+  changed: ReadonlySet<string>,
+) {
+  return workItems.filter((workItem) => changed.has(workItem.sourceId));
+}
+
+/**
+ * A sync of the connection's items, or of `sourceIds` only. With
+ * `changedSince` (les-cabochons/ajour#1073), only the items changed at or
+ * after it, done ones included, and Ajour's items that didn't change are
+ * left out of every later step: their estimates and done states wait for
+ * the next full sync.
+ */
 export async function syncAzureDevOpsConnection(
   config: AzureDevOpsConnectionInput,
-  workItems: ConnectorSyncWorkItem[] = [],
-  options?: { sourceIds?: string[] },
+  allWorkItems: ConnectorSyncWorkItem[] = [],
+  options?: { sourceIds?: string[]; changedSince?: string },
 ): Promise<ConnectorPluginSyncResult> {
   const syncContext = await fetchAzureDevOpsSyncContext(
     config,
-    indexLocalSourceIds(config, workItems),
+    indexLocalSourceIds(config, allWorkItems),
     options?.sourceIds,
+    options?.changedSince,
   );
+  // Ajour's items the check fetched, open or done: the others didn't change.
+  const workItems = options?.changedSince
+    ? allWorkItems.filter((workItem) => {
+        const id = parseAzureWorkItemId(
+          workItem.sourceId,
+          config.organizationUrl,
+        );
+        return id !== null && syncContext.allItems.has(id);
+      })
+    : allWorkItems;
   const workItemUpdates = await buildAzureWorkItemUpdates(
     config,
     syncContext,

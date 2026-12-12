@@ -9,6 +9,7 @@ import type {
 import { parseConnectorFieldValues } from "./contract.ts";
 import { formatTypeOverrides, parseTypeOverrides } from "./type-overrides.ts";
 import {
+  changedWorkItems,
   syncAzureDevOpsConnection,
   type AzureDevOpsConnectionInput,
   validateAzureDevOpsConnection,
@@ -318,16 +319,28 @@ async function validateWorkItems(connection: PluginConnection) {
 
 export const syncConnection: NonNullable<
   PluginModule["syncConnection"]
-> = async (connection, workItems = [], options) => {
+> = async (
+  connection,
+  workItems = [],
+  options?: { sourceIds?: string[]; changedSince?: string },
+) => {
   const azureConfig = buildAzureConfig(connection);
   const result = await syncAzureDevOpsConnection(
     azureConfig,
     workItems,
     options,
   );
+  // A changed-since sync reads the comments of the changed items only: a
+  // new comment changes its item.
+  const commentItems = options?.changedSince
+    ? changedWorkItems(
+        workItems,
+        new Set(result.items.map((item) => item.sourceId)),
+      )
+    : workItems;
   return {
     ...result,
-    ...(await findAzureCommentFacts(azureConfig, workItems)),
+    ...(await findAzureCommentFacts(azureConfig, commentItems)),
   };
 };
 

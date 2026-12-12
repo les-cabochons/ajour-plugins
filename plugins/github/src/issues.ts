@@ -12,6 +12,8 @@ import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type PageInfo } from "./github.ts";
 
 const SEARCH_PAGE_SIZE = 50;
+const CHANGED_PAGE_SIZE = 100;
+const MAX_CHANGED_PAGES = 10;
 const MAX_SEARCH_RESULTS = 1000;
 const MAX_SEARCH_PAGES = MAX_SEARCH_RESULTS / SEARCH_PAGE_SIZE;
 const TRACKED_BATCH_SIZE = 20;
@@ -198,8 +200,17 @@ export async function syncIssues(
   config: GitHubConfig,
   connection: Pick<ConnectorPluginConnection, "id" | "label" | "tenantLabel">,
   workItems: ConnectorSyncWorkItem[],
+  options: { changedSince?: string } = {},
 ): Promise<ConnectorPluginSyncResult> {
   const client = new GitHubClient(config.connectionId);
+  if (options.changedSince) {
+    // A check: only what changed, closed issues included, so Ajour archives
+    // them. Issues that left the list wait for the next full sync.
+    const changed = (await listChangedIssues(client, config.connectionId, options.changedSince)).filter((issue) =>
+      repositoryInScope(config, issue.repository.nameWithOwner),
+    );
+    return { items: changed.map((issue) => toCandidate(connection, issue)), workItemUpdates: [] };
+  }
   const assigned = (await searchAssignedIssues(client)).filter((issue) =>
     repositoryInScope(config, issue.repository.nameWithOwner),
   );
@@ -214,6 +225,78 @@ export async function syncIssues(
     items: [...assigned, ...closed].map((issue) => toCandidate(connection, issue)),
     workItemUpdates: [],
   };
+}
+
+/** An issue as GitHub's REST API answers it, trimmed to what the plugin reads. */
+interface RestIssue {
+  node_id: string;
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  state: "open" | "closed";
+  state_reason: "completed" | "not_planned" | "reopened" | "duplicate" | null;
+  repository?: { full_name: string };
+  assignees?: { login: string }[] | null;
+  labels?: ({ name?: string; color?: string | null } | string)[];
+  pull_request?: unknown;
+}
+
+function fromRest(issue: RestIssue): GitHubIssue {
+  return {
+    id: issue.node_id,
+    number: issue.number,
+    url: issue.html_url,
+    title: issue.title,
+    body: issue.body ?? "",
+    state: issue.state === "open" ? "OPEN" : "CLOSED",
+    stateReason: issue.state_reason ? (issue.state_reason.toUpperCase() as GitHubIssue["stateReason"]) : null,
+    repository: { nameWithOwner: issue.repository?.full_name ?? "" },
+    assignees: { nodes: (issue.assignees ?? []).map((assignee) => ({ login: assignee.login })) },
+    labels: {
+      nodes: (issue.labels ?? []).map((label) =>
+        typeof label === "string" ? { name: label, color: "" } : { name: label.name ?? "", color: label.color ?? "" },
+      ),
+    },
+  };
+}
+
+/**
+ * The last changed-since answer per connection: the time it asked from,
+ * the first page's ETag and the issues of every page. A check from the same
+ * time sends the ETag, and a 304 answers these issues again. A worker that
+ * restarts asks again in full.
+ */
+const changedIssues = new Map<string, { since: string; etag: string; issues: GitHubIssue[] }>();
+
+/** Forgets the cached changed-since answers, as a restarted worker would. */
+export function forgetChangedIssues() {
+  changedIssues.clear();
+}
+
+/**
+ * The issues assigned to the viewer that changed at or after `since`, open
+ * or closed, pull requests left out (les-cabochons/ajour#1073).
+ */
+async function listChangedIssues(client: GitHubClient, connectionId: string, since: string) {
+  const cached = changedIssues.get(connectionId);
+  const known = cached?.since === since ? cached : undefined;
+  const issues: GitHubIssue[] = [];
+  let firstEtag: string | undefined;
+  for (let page = 1; page <= MAX_CHANGED_PAGES; page += 1) {
+    const answer = await client.restIfChanged<RestIssue[]>(
+      "/issues",
+      { filter: "assigned", state: "all", since, per_page: CHANGED_PAGE_SIZE, page },
+      page === 1 ? known?.etag : undefined,
+    );
+    if (answer.unchanged) return known?.issues ?? [];
+    if (page === 1) firstEtag = answer.etag;
+    issues.push(...answer.value.filter((issue) => !issue.pull_request).map(fromRest));
+    if (answer.value.length < CHANGED_PAGE_SIZE) break;
+  }
+  if (firstEtag) changedIssues.set(connectionId, { since, etag: firstEtag, issues });
+  else changedIssues.delete(connectionId);
+  return issues;
 }
 
 export function requireIssueRef(config: GitHubConfig, sourceId: string) {

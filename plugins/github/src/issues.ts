@@ -1,5 +1,6 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type {
+  ConnectorPerson,
   ConnectorContextItem,
   ConnectorImportCandidateInput,
   ConnectorPluginConnection,
@@ -88,6 +89,68 @@ export const ISSUE_SETTLE_STATES: ConnectorSettleState[] = [
   { name: CLOSED_NOT_PLANNED, category: "Closed", done: true },
 ];
 
+/**
+ * Assigns the issue to one person by login, replacing its assignees, or
+ * unassigns it with null. Ajour reads an issue's first assignee as its
+ * own, so an issue that already has that one first is left as it is.
+ */
+async function writeAssignee(client: GitHubClient, issue: GitHubIssue, login: string | null) {
+  const first = issue.assignees.nodes[0]?.login;
+  if (login === null ? first === undefined : first === login) return issue;
+  let assigneeIds: string[] = [];
+  if (login !== null) {
+    const user = (await client.query<{ user: { id: string } | null }>(USER_QUERY, { login })).user;
+    if (!user) throw new Error(`GitHub has no user "${login}".`);
+    assigneeIds = [user.id];
+  }
+  try {
+    return (
+      await client.query<{ updateIssue: { issue: GitHubIssue } }>(ASSIGN_MUTATION, { id: issue.id, assigneeIds })
+    ).updateIssue.issue;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Unknown error";
+    throw new Error(`GitHub could not assign the issue. The token needs write access to issues. ${detail}`);
+  }
+}
+
+/**
+ * Adds and removes labels by name (ajour#1082). Their ids come from the
+ * issue's repository: a label to add that it doesn't have refuses the
+ * write, and one to remove that it doesn't have is already gone.
+ */
+async function writeLabels(
+  client: GitHubClient,
+  ref: IssueRef,
+  issue: GitHubIssue,
+  add: readonly string[],
+  remove: readonly string[],
+) {
+  const names = [...add, ...remove];
+  const [owner, name] = splitRepository(ref.repository);
+  const variables: Record<string, unknown> = { owner, name };
+  names.forEach((label, index) => (variables[`l${index}`] = label));
+  const found = (
+    await client.query<{ repository: Record<string, { id: string; name: string } | null> | null }>(
+      labelsQuery(names.length),
+      variables,
+    )
+  ).repository;
+  const idOf = (label: string) => found?.[`l${names.indexOf(label)}`]?.id;
+  const missing = add.find((label) => !idOf(label));
+  if (missing) {
+    throw new Error(`${ref.repository} has no label "${missing}". Create it in GitHub, or change the process profile.`);
+  }
+  const addIds = add.map((label) => idOf(label)!);
+  const removeIds = remove.flatMap((label) => idOf(label) ?? []);
+  try {
+    if (addIds.length) await client.query(ADD_LABELS_MUTATION, { id: issue.id, labelIds: addIds });
+    if (removeIds.length) await client.query(REMOVE_LABELS_MUTATION, { id: issue.id, labelIds: removeIds });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Unknown error";
+    throw new Error(`GitHub could not change the issue's labels. The token needs write access to issues. ${detail}`);
+  }
+}
+
 interface GitHubIssue {
   id: string;
   number: number;
@@ -169,6 +232,7 @@ function relatedFields(features: IssueFeatures) {
 
 function searchQuery(features: IssueFeatures) {
   return `query($q: String!, $after: String) {
+  viewer { login name }
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
@@ -220,6 +284,27 @@ const RENAME_MUTATION = `mutation($id: ID!, $title: String!) {
   updateIssue(input: { id: $id, title: $title }) { issue { ${ISSUE_FIELDS} } }
 }`;
 
+const ASSIGN_MUTATION = `mutation($id: ID!, $assigneeIds: [ID!]!) {
+  updateIssue(input: { id: $id, assigneeIds: $assigneeIds }) { issue { ${ISSUE_FIELDS} } }
+}`;
+
+const USER_QUERY = `query($login: String!) { user(login: $login) { id } }`;
+
+const ADD_LABELS_MUTATION = `mutation($id: ID!, $labelIds: [ID!]!) {
+  addLabelsToLabelable(input: { labelableId: $id, labelIds: $labelIds }) { clientMutationId }
+}`;
+
+const REMOVE_LABELS_MUTATION = `mutation($id: ID!, $labelIds: [ID!]!) {
+  removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $labelIds }) { clientMutationId }
+}`;
+
+/** Each label's id in a repository, by name, one alias per label. */
+function labelsQuery(count: number) {
+  const declared = Array.from({ length: count }, (_, index) => `, $l${index}: String!`).join("");
+  const selected = Array.from({ length: count }, (_, index) => `l${index}: label(name: $l${index}) { id name }`).join(" ");
+  return `query($owner: String!, $name: String!${declared}) { repository(owner: $owner, name: $name) { ${selected} } }`;
+}
+
 const REOPEN_MUTATION = `mutation($id: ID!) {
   reopenIssue(input: { issueId: $id }) { issue { ${ISSUE_FIELDS} } }
 }`;
@@ -255,6 +340,20 @@ function stateOf(issue: Pick<GitHubIssue, "state" | "stateReason">) {
 /** The issue's type, or "Issue" when its repository has none. */
 function typeOf(issue: Pick<GitHubIssue, "issueType">) {
   return clamp(issue.issueType?.name ?? "", 120) || "Issue";
+}
+
+/**
+ * The first assignee as a person, by login, the id `writeSettle` takes as
+ * `assignee` (ajour#1082); null when no one has the issue.
+ */
+function assigneeOf(issue: Pick<GitHubIssue, "assignees">): ConnectorPerson | null {
+  const first = issue.assignees.nodes[0];
+  return first ? personOf(first) : null;
+}
+
+/** A GitHub user as Ajour's person: the login, and the name GitHub shows. */
+export function personOf(user: { login: string; name?: string | null }): ConnectorPerson {
+  return { id: user.login, displayName: user.name?.trim() || user.login };
 }
 
 /** The first assignee's display name, or their login when they have none. */
@@ -294,6 +393,7 @@ export function toCandidate(
     stateCategory,
     stateDone,
     ...(owner ? { assignedTo: owner } : {}),
+    assignee: assigneeOf(issue),
     ...(issue.parent ? { parentSourceId: issue.parent.url } : {}),
     labels: toLabels(issue.labels?.nodes ?? []),
     // Flat values for an Ajour that still reads them. A closed issue stays
@@ -399,6 +499,8 @@ function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIss
 }
 
 interface SearchPage {
+  /** The user, whose login is the assignee id (ajour#1082). */
+  viewer?: { login: string; name?: string | null } | null;
   search: {
     issueCount: number;
     pageInfo: PageInfo;
@@ -431,8 +533,10 @@ async function searchPage(client: GitHubClient, connectionId: string, after: str
 async function searchAssignedIssues(client: GitHubClient, connectionId: string) {
   const issues: GitHubIssue[] = [];
   let after: string | null = null;
+  let viewer: SearchPage["viewer"];
   for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
     const { page: data, features } = await searchPage(client, connectionId, after);
+    viewer ??= data.viewer;
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
@@ -440,7 +544,7 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string) 
     }
     issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
-    if (!after) return { issues, features };
+    if (!after) return { issues, features, viewer };
   }
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
@@ -559,11 +663,16 @@ export async function syncIssues(
   // A sync of named issues, such as a refresh or an upload of one item,
   // reads just them, and a check lists only the user's changed issues:
   // neither walks the spec trees, and Ajour archives nothing after either.
-  const { candidates, subIssues: treeSubIssues } = options.sourceIds
-    ? { candidates: await fetchNamedIssues(client, config, options.sourceIds), subIssues: new Map() }
-    : options.changedSince
-      ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
-      : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
+  const {
+    candidates,
+    subIssues: treeSubIssues,
+    viewer,
+  }: { candidates: GitHubIssue[]; subIssues: Map<string, RelatedIssue[]>; viewer?: SearchPage["viewer"] } =
+    options.sourceIds
+      ? { candidates: await fetchNamedIssues(client, config, options.sourceIds), subIssues: new Map() }
+      : options.changedSince
+        ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
+        : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
   const features = featuresOf(config.connectionId);
   const items = candidates.map((issue) => toCandidate(connection, issue));
   const itemBytes = serializedBytes(items);
@@ -585,6 +694,8 @@ export async function syncIssues(
     items,
     contextItems: contextItemsOf(candidates, subIssues, budget),
     workItemUpdates: [],
+    // Only a full sync names the user, as its search reads it.
+    ...(viewer ? { viewerAssignee: personOf(viewer) } : {}),
   };
 }
 
@@ -604,7 +715,7 @@ async function fetchAssignedAndClosed(
   workItems: ConnectorSyncWorkItem[],
   specTrees: SpecTrees | undefined,
 ) {
-  const { issues, features } = await searchAssignedIssues(client, config.connectionId);
+  const { issues, features, viewer } = await searchAssignedIssues(client, config.connectionId);
   const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
   const tracked = new Set(workItems.map((workItem) => workItem.sourceId));
   const trees = specTrees
@@ -622,7 +733,7 @@ async function fetchAssignedAndClosed(
     return ref ? [ref] : [];
   });
   const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
-  return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues };
+  return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues, viewer };
 }
 
 /** An issue as the search for the viewer's specs reads it: what a spec rule needs. */
@@ -1008,9 +1119,10 @@ export async function listIssueSettleStates(config: GitHubConfig, sourceId: stri
 }
 
 /**
- * Renames the issue, then opens or closes it. A priority alone writes
- * nothing: GitHub issues have none. Both go through GraphQL mutations, so
- * the write needs no REST endpoint.
+ * Renames the issue, assigns it, adds and removes labels, then opens or
+ * closes it. A priority alone writes nothing: GitHub issues have none. All
+ * go through GraphQL mutations, so the write needs no REST endpoint, and
+ * none that Review pull requests gates.
  */
 export async function writeIssueSettle(
   config: GitHubConfig,
@@ -1035,6 +1147,10 @@ export async function writeIssueSettle(
       const detail = error instanceof Error ? error.message : "Unknown error";
       throw new Error(`GitHub could not rename the issue. The token needs write access to issues. ${detail}`);
     }
+  }
+  if (request.assignee !== undefined) issue = await writeAssignee(client, issue, request.assignee);
+  if (request.addLabels?.length || request.removeLabels?.length) {
+    await writeLabels(client, ref, issue, request.addLabels ?? [], request.removeLabels ?? []);
   }
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {

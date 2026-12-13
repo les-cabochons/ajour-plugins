@@ -481,6 +481,8 @@ export interface ConnectorImportCandidateInput {
   /** True for a closed issue. Ajour archives done items. */
   stateDone?: boolean;
   assignedTo?: string;
+  /** With `connector.assign`: the first assignee by login, or null for no one (ajour#1082). */
+  assignee?: ConnectorPerson | null;
   /** With `connector.labels`: the item's labels, at most 100; `color` is six hex digits without "#". */
   labels?: { name: string; color?: string }[];
   priority?: ConnectorPriorityLevel;
@@ -556,6 +558,29 @@ export interface ConnectorSettleWriteRequest {
   priority?: ConnectorPriorityLevel;
   /** The issue's new title, sent because the manifest declares `connector.title.write`. */
   title?: string;
+  /** A login to assign the issue to alone, or null to unassign it; with `connector.assign`. */
+  assignee?: string | null;
+  /** Label names to add and remove, with `connector.labels.write` (ajour#1082). */
+  addLabels?: string[];
+  removeLabels?: string[];
+}
+
+/** A GitHub user as Ajour's person: `id` is the login. */
+export interface ConnectorPerson {
+  id: string;
+  displayName: string;
+}
+
+/** The people an issue can be assigned to, for the settle dialog. */
+export interface ConnectorSearchAssigneesRequest {
+  sourceId: string;
+  /** Empty for the repository's first assignable people. */
+  query: string;
+  limit: number;
+}
+
+export interface ConnectorSearchAssigneesResult {
+  people: ConnectorPerson[];
 }
 
 /** The issue's values in GitHub after the write. */
@@ -591,6 +616,8 @@ export interface ConnectorPluginSyncResult {
   /** The items around the candidates. */
   contextItems?: ConnectorContextItem[];
   workItemUpdates?: ConnectorSyncWorkItemUpdate[];
+  /** On a full sync: the user, as each item's `assignee` names people (ajour#1082). */
+  viewerAssignee?: ConnectorPerson;
 }
 
 export interface BacklogReadDescriptionRequest {

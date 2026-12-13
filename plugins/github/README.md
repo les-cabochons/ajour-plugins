@@ -231,6 +231,27 @@ GitHub has no single update for a title and a state, so a rename that went
 through stays when the state change after it fails. Ajour then shows its old
 title until the next sync brings the new one.
 
+### Assignees
+
+The manifest declares `assign` (les-cabochons/ajour#1082), so Ajour's settle
+dialog, and a process profile's hand-back, can give an issue to someone.
+Assignees go by login.
+
+- Each sync sends an issue's first assignee as `assignee`: the login as its
+  id, and the name, or the login when there is none. An unassigned issue
+  sends `null`.
+- A full sync also sends the user as `viewerAssignee`, from the search
+  query's `viewer`, so process profiles tell the user's issues from someone
+  else's. A changed-since check and a one-item refresh leave it out.
+- `searchAssignees` asks the repository's `assignableUsers` for at most 20
+  people matching the typed text, or the first 20 for an empty query.
+- `writeSettle` takes `assignee`. A login looks the user up and sets the
+  issue's assignees to them alone with the GraphQL `updateIssue` mutation,
+  and `null` clears them. An issue whose first assignee is already that user
+  writes nothing. GitHub refuses a login it doesn't know, and the settle
+  fails with "GitHub has no user …". It needs no REST endpoint and no new
+  permission: the token's write access to issues, as closing needs.
+
 ### Types, parents and sub-issues
 
 Each synced issue comes with its issue type, or "Issue" when its repository
@@ -271,6 +292,17 @@ first 20, with their colors, closed issues included
 or permission is needed. Every read of an issue takes the same 20, as pull
 requests do, so an item and a spec rule see the same labels whichever read
 brought the issue; a spec label past the first 20 is not seen.
+
+It also declares `labels.write` (les-cabochons/ajour#1082), so a settle can
+add and remove labels, as a process profile's hand-back does. `writeSettle`
+takes `addLabels` and `removeLabels` by name, finds the labels in the
+issue's repository, and writes them with the GraphQL
+`addLabelsToLabelable` and `removeLabelsFromLabelable` mutations, after an
+assignee and before a state change. A label to add that the repository doesn't have fails
+the settle: "… has no label …. Create it in GitHub, or change the process
+profile." The plugin never creates labels. A label to remove that the
+repository doesn't have is skipped. Like titles, it needs no REST endpoint
+and no new permission.
 
 ### Changed since
 
@@ -416,7 +448,8 @@ for comments when an item's page opens and never stores them.
 - Editing, deleting, reacting and mentioning from Ajour are not declared yet.
 
 Issues need the Issues permission set to Read and write, to close and reopen
-them, write their descriptions back and post comments. Ajour lets the user
+them, write their descriptions back, post comments, and change their labels
+and assignees. Ajour lets the user
 turn issues and pull requests on and off separately. The fields only one
 capability uses declare it, so Ajour hides them while it is off.
 
@@ -538,7 +571,7 @@ on the GitHub URL itself, and the base path of the URL is ignored.
 
 | Host | Method | Path | Used for |
 | ---- | ------ | ---- | -------- |
-| `graphql` | POST | `/graphql` | Checking the token, searching and reading pull requests and issues, closing and reopening issues |
+| `graphql` | POST | `/graphql` | Checking the token, searching and reading pull requests and issues, closing and reopening issues, renaming them, and changing their labels and assignees |
 | `rest` | GET | `/repos/*/*/activity`, `/repositories/*/activity` | Attributing a push to the pusher and its time |
 | `rest` | GET | `/repos/*/*/issues/*`, `/repositories/*/issues/*` | Reading an issue's description |
 | `rest` | GET | `/repos/*/*/pulls/*`, `/repositories/*/pulls/*` | Reading a pull request's head and base, for Deck |

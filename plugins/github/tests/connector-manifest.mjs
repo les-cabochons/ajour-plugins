@@ -275,10 +275,12 @@ export function assertConnectorPluginManifest(manifest) {
   for (const name of capabilityNames) {
     assertRecord(manifest.capabilities[name], "Connector manifest capabilities." + name);
   }
-  // Each issue's labels, sent with every sync.
+  // Each issue's labels, sent with every sync, and with `write`, added and
+  // removed on the settle write (ajour#1082).
   const labels = manifest.capabilities.connector?.labels;
   if (labels !== undefined) {
     assertRecord(labels, "Connector manifest capabilities.connector.labels");
+    assertOptionalBoolean(labels.write, "Connector manifest capabilities.connector.labels.write");
   }
   // Changed since: the sync lists only the items changed after a time.
   const changedSince = manifest.capabilities.connector?.changedSince;

@@ -74,9 +74,48 @@ export async function listAzureSettleStates(
   };
 }
 
+/** A tag name System.Tags can hold: a semicolon would split it in two. */
+function requireTagName(name: string) {
+  if (name.includes(";")) {
+    throw new Error(`"${name}" can't be an Azure DevOps tag: tags can't hold a semicolon.`);
+  }
+  return name;
+}
+
+/** Every tag in System.Tags, "a; b", once each without case, none cut off. */
+function tagsIn(value: unknown) {
+  const tags: string[] = [];
+  for (const tag of typeof value === "string" ? value.split(";") : []) {
+    const name = tag.trim();
+    if (name && !tags.some((kept) => kept.toLowerCase() === name.toLowerCase())) tags.push(name);
+  }
+  return tags;
+}
+
+/**
+ * System.Tags after adding and removing tags (ajour#1082), matched without
+ * case as Azure DevOps matches them: the item's other tags stay as they
+ * are, and added ones go last. Undefined when the tags are already right.
+ */
+function tagsAfter(current: readonly string[], add: readonly string[], remove: readonly string[]) {
+  const removed = new Set(remove.map((name) => name.toLowerCase()));
+  const kept = current.filter((tag) => !removed.has(tag.toLowerCase()));
+  const added = add.filter(
+    (name, index) =>
+      !kept.some((tag) => tag.toLowerCase() === name.toLowerCase()) &&
+      add.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === index,
+  );
+  const next = [...kept, ...added];
+  const unchanged =
+    next.length === current.length && next.every((tag, index) => tag === current[index]);
+  return unchanged ? undefined : next.join("; ");
+}
+
 /**
  * Writes the settle's changed fields in one update: a title goes to
- * System.Title (ajour#1094). Priority goes to the
+ * System.Title (ajour#1094). Tags to add and remove are applied to the
+ * item's System.Tags as read just before, and the update only applies at
+ * that revision (ajour#1082). Priority goes to the
  * connection's priority field, which must be set to write a priority. The
  * field gets the lowest value of the level's range. An assignee is a
  * uniqueName, and null unassigns.
@@ -125,9 +164,27 @@ export async function writeAzureSettle(
     fields["System.AssignedTo"] = assignee ?? "";
   }
 
-  const updated = await updateAzureWorkItemFields(config, String(id), fields);
+  let read: AzureWorkItem | undefined;
+  if (request.addLabels?.length || request.removeLabels?.length) {
+    const add = (request.addLabels ?? []).map(requireTagName);
+    const remove = (request.removeLabels ?? []).map(requireTagName);
+    read = await requestAzureDevOps<AzureWorkItem>(config, `/_apis/wit/workitems/${id}`, {
+      query: {
+        fields: "System.Tags,System.State,System.WorkItemType,System.TeamProject",
+        "api-version": "7.1",
+      },
+    });
+    const tags = tagsAfter(tagsIn(read.fields?.["System.Tags"]), add, remove);
+    // An empty value clears the tags.
+    if (tags !== undefined) fields["System.Tags"] = tags;
+  }
+
+  const updated =
+    (await updateAzureWorkItemFields(config, String(id), fields, {
+      atRevision: fields["System.Tags"] !== undefined ? read?.rev : undefined,
+    })) ?? read;
   if (!updated) {
-    throw new Error("A settle write needs a state, a priority, an assignee or a title.");
+    throw new Error("A settle write needs a state, a priority, an assignee, a title or tags.");
   }
 
   const state = normalizeDisplayValue(updated.fields?.["System.State"]);

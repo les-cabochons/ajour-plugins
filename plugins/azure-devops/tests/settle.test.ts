@@ -69,6 +69,7 @@ function fakeAzureDevOps({
   rejectPatch,
   workflowFields,
   revAfterPatch,
+  rev,
 }: {
   items: Record<number, Record<string, unknown>>;
   queryIds?: number[];
@@ -78,6 +79,8 @@ function fakeAzureDevOps({
   workflowFields?: Record<string, unknown>;
   /** The item's revision a PATCH answers. */
   revAfterPatch?: number;
+  /** The item's revision a GET answers. */
+  rev?: number;
 }) {
   const patches: Array<{ id: number; body: unknown }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -109,6 +112,7 @@ function fakeAzureDevOps({
           return json({ message: rejectPatch }, 400);
         }
         for (const operation of body) {
+          if (!operation.path.startsWith("/fields/")) continue;
           items[id] = { ...items[id], [operation.path.replace("/fields/", "")]: operation.value };
         }
         items[id] = { ...items[id], ...workflowFields };
@@ -116,7 +120,7 @@ function fakeAzureDevOps({
           return json({ id, rev: revAfterPatch, fields: items[id] });
         }
       }
-      return json({ id, fields: items[id] });
+      return json({ id, ...(rev !== undefined ? { rev } : {}), fields: items[id] });
     }
     throw new Error(`Unexpected request: ${url}`);
   });
@@ -355,7 +359,7 @@ describe("Azure DevOps settle", () => {
     const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") } });
 
     await expect(writeAzureSettle(buildConnection(), { sourceId: sourceId(7) })).rejects.toThrow(
-      "A settle write needs a state, a priority, an assignee or a title.",
+      "A settle write needs a state, a priority, an assignee, a title or tags.",
     );
     await expect(
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), assignee: "  " }),
@@ -450,5 +454,92 @@ describe("Azure DevOps settle", () => {
     await expect(
       writeAzureSettle(buildConnection(), { sourceId: "not-a-work-item", state: "Closed" }),
     ).rejects.toThrow("is not an Azure DevOps work item");
+  });
+});
+
+describe("tag writes (ajour#1082)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("adds and removes tags in System.Tags, keeping the others, in one update the revision guards", async () => {
+    const azure = fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active", { "System.Tags": "triage; ready-for-human; Backend" }) },
+      rev: 12,
+    });
+
+    const result = await writeAzureSettle(buildConnection(), {
+      sourceId: sourceId(7),
+      addLabels: ["ready-for-agent"],
+      removeLabels: ["ready-for-human"],
+    });
+
+    // The tags and revision are read first, so the update keeps the others.
+    const read = azure.requests.find(
+      (request) => request.method.toUpperCase() === "GET" && JSON.stringify(request).includes("workitems/7"),
+    );
+    expect(JSON.stringify(read)).toContain("System.Tags");
+    expect(azure.patches).toEqual([
+      {
+        id: 7,
+        body: [
+          { op: "test", path: "/rev", value: 12 },
+          { op: "add", path: "/fields/System.Tags", value: "triage; Backend; ready-for-agent" },
+        ],
+      },
+    ]);
+    expect(result).toMatchObject({ state: "Active", stateDone: false });
+  });
+
+  it("matches tags without case, as Azure DevOps does, and writes them with a state in the same update", async () => {
+    const azure = fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active", { "System.Tags": "Ready-For-Human; Backend" }) },
+      rev: 3,
+    });
+
+    await writeAzureSettle(buildConnection(), {
+      sourceId: sourceId(7),
+      state: "Resolved",
+      addLabels: ["backend", "ready-for-agent"],
+      removeLabels: ["ready-for-human"],
+    });
+
+    expect(azure.patches.map((patch) => patch.body)).toEqual([
+      [
+        { op: "test", path: "/rev", value: 3 },
+        { op: "add", path: "/fields/System.State", value: "Resolved" },
+        { op: "add", path: "/fields/System.Tags", value: "Backend; ready-for-agent" },
+      ],
+    ]);
+  });
+
+  it("clears the field when the last tag goes, and writes nothing when the tags are already right", async () => {
+    const azure = fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active", { "System.Tags": "ready-for-human" }) },
+      rev: 5,
+    });
+
+    await writeAzureSettle(buildConnection(), { sourceId: sourceId(7), removeLabels: ["ready-for-human"] });
+    expect(azure.patches.map((patch) => patch.body)).toEqual([
+      [
+        { op: "test", path: "/rev", value: 5 },
+        { op: "add", path: "/fields/System.Tags", value: "" },
+      ],
+    ]);
+
+    azure.patches.length = 0;
+    await expect(
+      writeAzureSettle(buildConnection(), { sourceId: sourceId(7), removeLabels: ["needs-info"] }),
+    ).resolves.toMatchObject({ state: "Active" });
+    expect(azure.patches).toEqual([]);
+  });
+
+  it("refuses a tag with a semicolon, which would split it in two, before writing", async () => {
+    const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") }, rev: 1 });
+    await expect(
+      writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addLabels: ["a;b"] }),
+    ).rejects.toThrow('"a;b" can\'t be an Azure DevOps tag: tags can\'t hold a semicolon.');
+    expect(azure.patches).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 {
   "id": "azure_devops",
-  "version": "2.27.0",
+  "version": "2.29.0",
   "apiVersion": 4,
   "displayName": "Azure DevOps",
   "description": "Sync Azure DevOps work items into backlog, and bring in the pull requests you wrote or were asked to review.",
@@ -29,7 +29,7 @@
         "write": true,
         "maxLength": 1000000
       },
-      "labels": {},
+      "labels": { "write": true },
       "activity": {},
       "changedSince": {},
       "specTrees": {}
@@ -65,7 +65,7 @@
       "required": true,
       "secret": true,
       "placeholder": "Paste a PAT with Work Items and Code access",
-      "helpText": "Work items need Work Items (Read, or Read & write to write back, assign and post comments), and mentions and assignees need Identity (Read) to suggest anyone beyond the people on the item. Pull requests need Code (Read), and Project and Team (Read) for team review requests."
+      "helpText": "Work items need Work Items (Read, or Read & write to write back, assign, change tags and post comments), and mentions and assignees need Identity (Read) to suggest anyone beyond the people on the item. Pull requests need Code (Read), and Project and Team (Read) for team review requests."
     },
     {
       "id": "queryScope",

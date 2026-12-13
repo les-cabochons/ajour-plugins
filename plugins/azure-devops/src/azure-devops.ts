@@ -975,14 +975,24 @@ export async function updateAzureWorkItemFields(
   workItemId: string,
   // `null` clears the field.
   fields: Record<string, number | string | null>,
+  /**
+   * The revision the fields were read at: the update then applies only while
+   * the item is still at it, so a value built from what was read, such as
+   * System.Tags, never overwrites a change made since.
+   */
+  { atRevision }: { atRevision?: number } = {},
 ): Promise<AzureWorkItem | undefined> {
-  const operations = Object.entries(fields).map(([fieldName, value]) =>
-    value === null
-      ? { op: "remove", path: `/fields/${fieldName}` }
-      : { op: "add", path: `/fields/${fieldName}`, value },
-  );
+  const operations: Array<{ op: string; path: string; value?: number | string }> =
+    Object.entries(fields).map(([fieldName, value]) =>
+      value === null
+        ? { op: "remove", path: `/fields/${fieldName}` }
+        : { op: "add", path: `/fields/${fieldName}`, value },
+    );
   if (operations.length === 0) {
     return undefined;
+  }
+  if (atRevision !== undefined) {
+    operations.unshift({ op: "test", path: "/rev", value: atRevision });
   }
 
   return await requestAzureDevOps<AzureWorkItem>(

@@ -188,6 +188,9 @@ export interface ConnectorSettleWriteRequest {
   assignee?: string | null;
   /** The work item's new System.Title, sent because the manifest declares `connector.title.write`. */
   title?: string;
+  /** Tags to add and remove in System.Tags, with `connector.labels.write` (ajour#1082). */
+  addLabels?: string[];
+  removeLabels?: string[];
 }
 
 /** The item's values in Azure DevOps after the write. */

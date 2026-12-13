@@ -201,9 +201,10 @@ export async function createIssue(
         ADD_SUB_ISSUE_MUTATION,
         { issueId: parentId, subIssueId: issue.id },
       );
-      // An answer without errors that doesn't name the sub-issue confirms nothing.
-      if (typeof linked.addSubIssue?.subIssue?.id !== "string") {
-        throw new UnconfirmedWriteError("GitHub's answer doesn't name the sub-issue.");
+      // An answer without errors that doesn't name the issue just created as
+      // the sub-issue confirms nothing.
+      if (linked.addSubIssue?.subIssue?.id !== issue.id) {
+        throw new UnconfirmedWriteError("GitHub's answer doesn't name the new issue as the sub-issue.");
       }
     } catch (error) {
       const parent = `${parentRef.repository}#${parentRef.number}`;

@@ -492,7 +492,8 @@ dropped, or GitHub answered with a 5xx, something unreadable or not shaped
 like GitHub's answers, or an answer that doesn't name the new issue, the error
 carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
 before creating it again. A sub-issue link that wasn't confirmed, such as
-one whose answer doesn't name the sub-issue, is named as possibly missing.
+one whose answer doesn't name the new issue as the sub-issue, is named as
+possibly missing.
 
 ### Descriptions
 

@@ -183,6 +183,7 @@ describe("createIssue (ajour#1091)", () => {
     ["no payload", () => ({ addSubIssue: null })],
     ["a payload without the sub-issue", () => ({ addSubIssue: { subIssue: null } })],
     ["a JSON null", () => new RawAnswer(null)],
+    ["another issue as the sub-issue", () => ({ addSubIssue: { subIssue: { id: "I_99" } } })],
   ])("names the link as possibly missing when GitHub answers it with %s", async (_, link) => {
     const { calls } = stubRepository({ link });
 

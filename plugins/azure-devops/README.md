@@ -294,6 +294,46 @@ part of them, and Ajour runs a full sync next. Azure DevOps
 answers a throttled request with `Retry-After` or `X-RateLimit-Delay`, and
 Ajour then keeps the connection to its interval.
 
+## Process profile
+
+The plugin ships one process profile in `connector.processProfiles`
+(les-cabochons/ajour#1090, Ajour's ADR 0035). It is data, never code: Ajour
+reads the rules itself, and the profile is off until you turn it on in the
+connection's **Process** section, where you can also turn it on for some
+projects only, or copy and edit it.
+
+**Feature → PBI → Task.** A Feature is the spec. Any child of it is a backlog
+item, and the work items below those, such as Tasks, are subitems. The
+triage tags the skills write on Tasks say who has a work item, first match
+first:
+
+1. a done or removed work item is with nobody, since the skills leave
+   `ready-for-agent` on a Task after it is done;
+2. tagged `ready-for-human`, it is with you;
+3. tagged `ready-for-agent`, with an agent;
+4. a Task assigned to you is with you;
+5. a work item assigned to one of the connection's agent accounts is with an
+   agent;
+6. anything else is with nobody, so a backlog item without tags or assignee
+   counts only its Tasks in "n need you".
+
+Your agents usually work as you, so an agent's Task is assigned to you too:
+the tags come before the assignee. Putting a work item with you assigns it to
+you, tags it `ready-for-human` and removes `ready-for-agent`; with an agent
+tags it `ready-for-agent`, removes `ready-for-human` and keeps the assignee;
+with nobody removes both tags and unassigns it, or a Task assigned to you
+would still be with you. Settle's hand-back is the agent change. The reason
+you read in Needs you is the newest comment that starts with `Needs you:`.
+
+Spec progress counts the Scrum process's states: New and Approved as not
+started, In Progress and Committed as in progress, Done as done and Removed
+as dropped. Any other state, such as one your process adds, counts by its
+state category; copy the profile to name it. Agents create a spec as a
+Feature, its backlog items as Product Backlog Items and their subitems as
+Tasks, with no tags until a With change adds them. The handoff prompts are
+`/implement-spec {{item.url}}` for a spec and `/implement {{item.url}}` for a
+backlog item.
+
 ## Spec trees
 
 The manifest declares `specTrees` (les-cabochons/ajour#1077, Ajour's ADR

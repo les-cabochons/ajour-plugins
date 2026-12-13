@@ -1,6 +1,6 @@
 {
   "id": "azure_devops",
-  "version": "2.29.0",
+  "version": "2.30.0",
   "apiVersion": 4,
   "displayName": "Azure DevOps",
   "description": "Sync Azure DevOps work items into backlog, and bring in the pull requests you wrote or were asked to review.",
@@ -33,7 +33,63 @@
       "activity": {},
       "changedSince": {},
       "specTrees": {},
-      "blockers": {}
+      "blockers": {},
+      "processProfiles": [
+        {
+          "id": "feature-pbi-task",
+          "name": "Feature → PBI → Task",
+          "description": "A Feature is the spec, any child of it a backlog item, and the Tasks below are subitems. The ready-for-human and ready-for-agent tags say who has a Task; a done one is with nobody.",
+          "spec": { "itemTypes": ["Feature"] },
+          "levels": { "subitemTypes": ["Task"] },
+          "with": [
+            { "when": { "done": true }, "with": "nobody" },
+            { "when": { "labels": ["ready-for-human"] }, "with": "you" },
+            { "when": { "labels": ["ready-for-agent"] }, "with": "agent" },
+            {
+              "when": {
+                "itemTypes": ["Task"],
+                "assignee": "me",
+                "done": false
+              },
+              "with": "you"
+            },
+            { "when": { "assignee": "agent" }, "with": "agent" }
+          ],
+          "withChanges": {
+            "you": {
+              "addLabels": ["ready-for-human"],
+              "removeLabels": ["ready-for-agent"],
+              "assignee": "me"
+            },
+            "agent": {
+              "addLabels": ["ready-for-agent"],
+              "removeLabels": ["ready-for-human"]
+            },
+            "nobody": {
+              "removeLabels": ["ready-for-agent", "ready-for-human"],
+              "assignee": "unassigned"
+            }
+          },
+          "reasonMarker": "Needs you:",
+          "stateBuckets": {
+            "New": "notStarted",
+            "Approved": "notStarted",
+            "In Progress": "inProgress",
+            "Committed": "inProgress",
+            "Done": "done",
+            "Removed": "dropped"
+          },
+          "createAs": {
+            "spec": { "itemType": "Feature" },
+            "item": { "itemType": "Product Backlog Item" },
+            "subitem": { "itemType": "Task" }
+          },
+          "handoffPrompts": {
+            "spec": "/implement-spec {{item.url}}",
+            "item": "/implement {{item.url}}"
+          }
+        }
+      ]
     },
     "codeHost": {}
   },

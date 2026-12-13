@@ -582,11 +582,6 @@ export function errorMessageOf(payload: { message?: unknown } | null) {
   return typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : "Request failed";
 }
 
-/**
- * A failed answer's error: that the server is older than the plugin needs,
- * or Azure DevOps's status and `detail`, by default its message. An answer
- * that isn't JSON has no message.
- */
 /** A request Azure DevOps refused, with its HTTP status and error type. */
 export class AzureRequestError extends Error {
   readonly status: number;
@@ -599,6 +594,11 @@ export class AzureRequestError extends Error {
   }
 }
 
+/**
+ * A failed answer's error: that the server is older than the plugin needs,
+ * or Azure DevOps's status and `detail`, by default its message. An answer
+ * that isn't JSON has no message.
+ */
 export async function failureOf(response: AzureResponse, detail?: string) {
   const payload = (await response.json().catch(() => null)) as { message?: unknown; typeKey?: unknown } | null;
   if (isVersionOutOfRange(payload)) return new Error(SERVER_TOO_OLD);

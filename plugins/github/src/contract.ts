@@ -568,7 +568,10 @@ export interface ConnectorSettleWriteRequest {
   priority?: ConnectorPriorityLevel;
   /** The issue's new title, sent because the manifest declares `connector.title.write`. */
   title?: string;
-  /** A login to assign the issue to alone, or null to unassign it; with `connector.assign`. */
+  /**
+   * A login that replaces the assignee Ajour shows, or null to remove that
+   * one; the issue's other assignees stay. With `connector.assign`.
+   */
   assignee?: string | null;
   /** Label names to add and remove, with `connector.labels.write` (ajour#1082). */
   addLabels?: string[];

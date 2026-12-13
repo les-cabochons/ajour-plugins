@@ -12,7 +12,7 @@ import type {
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
-import { anySpecRule, isSpec, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
+import { anySpecRule, isSpec, rulesFor, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -486,6 +486,13 @@ function ownerOf(issue: Partial<Pick<GitHubIssue, "assignees">>, viewerLogin?: s
   return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
 
+/**
+ * The most an issue's `owner/repo#n` or its repository's name takes, as
+ * Ajour's sync schemas allow (ajour#1091). GitHub's longest name, 140
+ * characters, fits whole: a cut one names no issue and no repository.
+ */
+const MAX_REFERENCE_LENGTH = 400;
+
 function clamp(value: string, max: number) {
   const trimmed = value.trim();
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 3).trimEnd()}...`;
@@ -507,12 +514,12 @@ export function toCandidate(
     connectionLabel: connection.label,
     tenantLabel: connection.tenantLabel,
     sourceId: issue.url,
-    externalId: clamp(`${repository}#${issue.number}`, 120),
+    externalId: clamp(`${repository}#${issue.number}`, MAX_REFERENCE_LENGTH),
     sourceUrl: issue.url,
     title: clamp(issue.title, 240) || `#${issue.number}`,
     ...(note ? { note } : {}),
     description: describeIssueBody(issue.body),
-    projectName: clamp(repository, 120),
+    projectName: clamp(repository, MAX_REFERENCE_LENGTH),
     workItemType: typeOf(issue),
     state,
     stateCategory,
@@ -565,7 +572,7 @@ function toContextItem(
   const parent = parentSourceId ?? issue.parent?.url;
   return {
     sourceId: issue.url,
-    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, 120),
+    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, MAX_REFERENCE_LENGTH),
     sourceUrl: issue.url,
     title: clamp(issue.title, 240) || `#${issue.number}`,
     workItemType: typeOf(issue),
@@ -715,8 +722,9 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string, 
  *   repository it still reads (see `deletedIssue`), and any other failure
  *   fails it, so the check never counts a part of its list as the whole.
  * - `unseen`: a spec tree's read skips an issue, or a repository, the token
- *   can't see (null, or NOT_FOUND), and any other failure fails the sync, so
- *   a tree never drops out because GitHub failed to answer once.
+ *   can't see (null, NOT_FOUND, or FORBIDDEN, as when an organization turns
+ *   on SAML or an IP allow list), and any other failure fails the sync, so a
+ *   tree never drops out because GitHub failed to answer once.
  */
 type SkipUnread = "any" | "deleted" | "unseen";
 
@@ -790,8 +798,8 @@ function deletedIssue(
 
 /**
  * Whether a batched read's error says only that the token can't see one of
- * its issues: NOT_FOUND on `i<n>` (the repository) or `i<n>.issue`, for an
- * alias of the batch that answered null there.
+ * its issues: NOT_FOUND or FORBIDDEN on `i<n>` (the repository) or
+ * `i<n>.issue`, for an alias of the batch that answered null there.
  */
 function unseenIssue(
   error: GraphQLError,
@@ -799,7 +807,8 @@ function unseenIssue(
   batchSize: number,
 ) {
   const [alias, field, ...rest] = error.path ?? [];
-  if (error.type !== "NOT_FOUND" || rest.length > 0 || (field !== undefined && field !== "issue")) return false;
+  if (error.type !== "NOT_FOUND" && error.type !== "FORBIDDEN") return false;
+  if (rest.length > 0 || (field !== undefined && field !== "issue")) return false;
   const index = typeof alias === "string" ? /^i(\d+)$/.exec(alias)?.[1] : undefined;
   if (index === undefined || Number(index) >= batchSize) return false;
   const entry = data[alias as string];
@@ -916,21 +925,31 @@ async function fetchAssignedAndClosed(
   const tracked = new Set(workItems.map((workItem) => workItem.sourceId));
   const trees = specTrees
     ? await fetchSpecTrees(client, config, assigned, specTrees, features, tracked)
-    : { issues: [], subIssues: new Map<string, RelatedIssue[]>() };
+    : { issues: [], subIssues: new Map<string, RelatedIssue[]>(), named: [], askedByName: new Set<string>() };
   const assignedUrls = new Set(assigned.map((issue) => issue.url));
   // A closed issue of a tree comes along only when Ajour tracks it, so Ajour
   // archives it as done; the others stay out, as closed issues do.
   const inTrees = trees.issues.filter(
     (issue) => !assignedUrls.has(issue.url) && (issue.state === "OPEN" || tracked.has(issue.url)),
   );
+  const returned = new Set([...assignedUrls, ...inTrees.map((issue) => issue.url)]);
+  // A tracked issue the spec trees already read by name, closed, comes from
+  // that read. One they asked for and couldn't see isn't asked for again:
+  // a second read would fail the same way, one request per issue.
+  const closedNamed = trees.named.filter(
+    (issue) => issue.state === "CLOSED" && tracked.has(issue.url) && !returned.has(issue.url),
+  );
   const found = new Set([...assignedUrls, ...trees.issues.map((issue) => issue.url)]);
   const missing = workItems.flatMap((workItem) => {
     const ref = found.has(workItem.sourceId) ? null : parseIssueUrl(config, workItem.sourceId);
-    return ref ? [ref] : [];
+    return ref && !trees.askedByName.has(refKey(ref.repository, ref.number)) ? [ref] : [];
   });
   const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
-  return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues, viewer };
+  return { candidates: [...assigned, ...inTrees, ...closedNamed, ...closed], subIssues: trees.subIssues, viewer };
 }
+
+/** An issue's reference as a key: repository names compare without case. */
+const refKey = (repository: string, number: number) => `${repository.toLowerCase()}#${number}`;
 
 /** An issue as the search for the viewer's specs reads it: what a spec rule needs. */
 type SpecCandidate = Pick<GitHubIssue, "id" | "url" | "state" | "repository" | "labels" | "issueType" | "subIssuesSummary"> & {
@@ -975,9 +994,15 @@ function nodesPerSubIssue(features: IssueRead) {
  * issue under each open spec of a repository in scope, at any depth, the
  * specs included. A spec is in scope when it is assigned to the viewer, is
  * the spec of an assigned issue (its nearest issue up the parents that is
- * one), or was created by the viewer. A sub-issue in a repository the
+ * one), or was created by the viewer. An issue Ajour created through its
+ * MCP server (`scope.created`, ajour#1091) is in scope too, read by name,
+ * whatever the rules say: a spec just created has no sub-issue yet, so it
+ * is no tree top, and nobody has it. A sub-issue in a repository the
  * connection leaves out stays out, with its own sub-issues. The spec's own
- * parent is not in its tree: it comes as context.
+ * parent is not in its tree: it comes as context. Besides the tree, it
+ * answers the issues it read by name (`named`) and the references of every
+ * issue it asked for by name, read or not (`askedByName`), so the lookup of
+ * closed tracked issues reads none of them again.
  */
 async function fetchSpecTrees(
   client: GitHubClient,
@@ -988,14 +1013,56 @@ async function fetchSpecTrees(
   tracked: ReadonlySet<string>,
 ) {
   const subIssues = new Map<string, RelatedIssue[]>();
-  if (!features.subIssues || !anySpecRule(scope)) return { issues: [], subIssues };
+  const named: GitHubIssue[] = [];
+  const askedByName = new Set<string>();
+  /** The issues `refs` name, each asked for by name once a sync: one GitHub didn't show stays unread. */
+  const readByName = async (refs: IssueRef[]) => {
+    const fresh = refs.filter((ref) => {
+      const key = refKey(ref.repository, ref.number);
+      if (askedByName.has(key)) return false;
+      askedByName.add(key);
+      return true;
+    });
+    const issues = await fetchIssues(client, fresh, features, { skip: "unseen" });
+    named.push(...issues);
+    return issues;
+  };
+  if (!anySpecRule(scope)) return { issues: [], subIssues, named, askedByName };
   const specs = new Map<string, GitHubIssue>();
   const addSpec = (issue: GitHubIssue) => {
     if (issue.state === "OPEN" && repositoryInScope(config, issue.repository.nameWithOwner)) specs.set(issue.url, issue);
   };
 
-  // Up the parents of each assigned issue to its nearest spec.
-  const known = new Map(assigned.map((issue) => [issue.url, issue]));
+  // The issues Ajour created, in the repositories whose rules are on. An
+  // assigned one came with the search; the rest are read by name, once: a
+  // closed one goes back as read, so the lookup of closed tracked issues
+  // doesn't read it again.
+  const assignedByRef = new Map(assigned.map((issue) => [refKey(issue.repository.nameWithOwner, issue.number), issue]));
+  const createdRefs = new Map<string, IssueRef>();
+  const created: GitHubIssue[] = [];
+  for (const sourceId of scope.created ?? []) {
+    const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
+    if (!ref || !repositoryInScope(config, ref.repository) || rulesFor(scope, ref.repository).length === 0) continue;
+    const key = refKey(ref.repository, ref.number);
+    const fromSearch = assignedByRef.get(key);
+    if (fromSearch) created.push(fromSearch);
+    else createdRefs.set(key, ref);
+  }
+  created.push(...(await readByName([...createdRefs.values()])));
+  const closedCreated = new Map<string, GitHubIssue>();
+  for (const issue of created) {
+    if (rulesFor(scope, issue.repository.nameWithOwner).length === 0) continue;
+    if (issue.state === "OPEN") addSpec(issue);
+    else closedCreated.set(issue.url, issue);
+  }
+  // A server without sub-issues has no trees to walk: the created issues stand alone.
+  if (!features.subIssues) {
+    return { issues: [...new Map([...specs, ...closedCreated]).values()], subIssues, named, askedByName };
+  }
+
+  // Up the parents of each assigned issue to its nearest spec. The issues
+  // already read count as known, and one already asked for isn't asked again.
+  const known = new Map([...assigned, ...named].map((issue) => [issue.url, issue]));
   let frontier = new Set<string>();
   for (const issue of assigned) {
     if (isSpec(scope, specFacts(issue))) addSpec(issue);
@@ -1004,7 +1071,7 @@ async function fetchSpecTrees(
   const walked = new Set<string>();
   for (let depth = 0; frontier.size > 0 && depth < MAX_ANCESTOR_DEPTH; depth += 1) {
     const refs = [...frontier].flatMap((url) => (known.has(url) ? [] : (parseIssueUrl(config, url) ?? [])));
-    for (const issue of await fetchIssues(client, refs, features, { skip: "unseen" })) known.set(issue.url, issue);
+    for (const issue of await readByName(refs)) known.set(issue.url, issue);
     const next = new Set<string>();
     for (const url of frontier) {
       walked.add(url);
@@ -1024,7 +1091,7 @@ async function fetchSpecTrees(
       isSpec(scope, specFacts(issue)),
   );
   const authoredRefs = authored.flatMap((issue) => parseIssueUrl(config, issue.url) ?? []);
-  for (const issue of await fetchIssues(client, authoredRefs, features, { skip: "unseen" })) {
+  for (const issue of await readByName(authoredRefs)) {
     if (isSpec(scope, specFacts(issue))) addSpec(issue);
   }
 
@@ -1066,7 +1133,7 @@ async function fetchSpecTrees(
     }
     level = next;
   }
-  return { issues: [...members.values()], subIssues };
+  return { issues: [...new Map([...members, ...closedCreated]).values()], subIssues, named, askedByName };
 }
 
 /**

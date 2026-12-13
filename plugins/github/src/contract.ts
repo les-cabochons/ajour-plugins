@@ -750,3 +750,37 @@ export interface BacklogItemActivityResult {
   /** Newest first, at most `limit`. */
   changes: BacklogActivityChange[];
 }
+
+/**
+ * Mirrors packages/shared/backlog-create.ts (les-cabochons/ajour#1091):
+ * `createItem`, declared as `capabilities.connector.createItem`. Ajour asks
+ * it only for an agent, and only while the connection's Create work items
+ * choice is on.
+ */
+export interface BacklogCreateItemRequest {
+  /** The repository, as owner/repo. */
+  sourceProject: string;
+  /** The issue type; absent or "Issue" for none. */
+  itemType?: string;
+  title: string;
+  /** Markdown. */
+  description?: string;
+  /** The parent issue's URL: the new issue becomes its sub-issue. */
+  parentSourceId?: string;
+  /** Label names, which the repository must have. */
+  labels?: string[];
+  /** A login. */
+  assignee?: string;
+  /** Only "Open": GitHub creates issues open. */
+  state?: string;
+}
+
+export interface BacklogCreateItemResult {
+  /** The new issue's URL, the source id its sync gives. */
+  sourceId: string;
+  /** owner/repo#number. */
+  externalId?: string;
+  url?: string;
+  /** The steps after the create that failed, such as the sub-issue link. */
+  missing?: string[];
+}

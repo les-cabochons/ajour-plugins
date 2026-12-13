@@ -346,8 +346,17 @@ on, per repository, and a full sync also returns the whole tree of each spec
 in scope as backlog items, whoever has its issues. A spec is in scope when it
 is open, in a repository the connection reads, and it is assigned to you, is
 the spec of an issue assigned to you (the nearest issue up its parents that
-is a spec), or was created by you. A spec an agent creates through Ajour's
-MCP server counts as yours, since the agent writes with your token.
+is a spec), or was created by you. Ajour also sends the issues an agent
+created through its MCP server on the connection (`created`, ajour#1091):
+the plugin reads them by name, once (one assigned to you comes from the
+search, and a closed one also serves as the closed tracked issue Ajour
+archives), and each is in scope with its tree whatever the rules say, while
+its repository's rules are on. So a spec an agent just created stays in
+Backlog though it has no sub-issue yet, which a tree-top rule would need,
+and nobody has it. One GitHub forbids the token to read, as after an
+organization turns on SAML or an IP allow list, is left out like one it
+can't see. An issue read or asked for by name once in a sync isn't asked for
+again: not while walking up the parents, nor as a closed tracked issue.
 
 The plugin walks up the parents of your issues, then searches `author:@me`
 for your open issues: narrowed to the specs' labels when every rule is a
@@ -373,7 +382,8 @@ it as done.
 Every tree comes whole or the sync fails, since Ajour reads an issue missing
 from a full sync as one that left its tree, and archives it. So the sync
 fails, and applies nothing, when a read of a parent or of one of your specs
-fails for any reason but the token not seeing the issue; when the trees hold
+fails for any reason but the token not seeing the issue (GitHub answering
+it not found or forbidden); when the trees hold
 more than 2,000 issues to return (open, or closed and tracked); when they
 hold more than 10,000 issues read, closed ones included; when the result is
 too large for Ajour; or when more than 1,000 open issues you created match a
@@ -431,6 +441,39 @@ the state the issues sync gives, Closed or Closed as not planned. A reopen
 whose close is past the events read names no previous state. The creation
 comes last, once every earlier event fits. Ajour reads it when the peek opens
 and never stores it. It needs only read access to issues.
+
+### Creating issues, for agents
+
+The manifest declares `createItem`, so an agent can create an issue through
+Ajour's MCP server, with `create_spec` or `create_work_item` (ajour#1091).
+Ajour asks for it only while the connection's **Create work items** access
+choice is on, and the plugin checks the choice again: Ajour's broker can't
+tell a GraphQL mutation from a query, so the endpoint alone can't hold it
+back. Ajour gives the repository, the title and body, the labels and issue
+type its process profile creates the issue with (Matt Pocock skills labels
+it `ready-for-agent`; Wayfinder labels a map `wayfinder:map` and a ticket
+`wayfinder:task`), the assignee for a With change, and the parent issue.
+
+One query looks up the repository, its labels by name, its issue types, the
+assignee and the parent first: anything GitHub doesn't have, or a repository
+outside the connection's **Include** and **Exclude**, refuses the create with
+nothing created. `createIssue` then sets the title, body, labels, assignee and
+type at once. Linking the parent with `addSubIssue` is a second mutation:
+when GitHub refuses it, the issue stays, and the result names the link as
+missing, so the agent doesn't create the issue again. GitHub creates issues
+open. The plugin never deletes an issue. A new issue stays in Ajour's backlog
+after the next full sync, since Ajour keeps the issues it created and sends
+them with every full sync (see Spec trees). It needs the Issues permission
+set to Read and write.
+
+A failed create says whether GitHub may have made the issue. A failed lookup,
+or GitHub answering the create with errors, means it didn't. When no answer
+confirmed the create, because the request failed on its way, the connection
+dropped, or GitHub answered with a 5xx, something unreadable or not shaped
+like GitHub's answers, or an answer that doesn't name the new issue, the error
+carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
+before creating it again. A sub-issue link that wasn't confirmed, such as
+one whose answer doesn't name the sub-issue, is named as possibly missing.
 
 ### Descriptions
 
@@ -524,8 +567,8 @@ connection's **Process** section, in order, with overrides per repository.
 
 Both count Open as not started, Closed as done and Closed as not planned as
 dropped. With either on, a full sync brings each spec's whole tree (see Spec
-trees). The writes these profiles describe arrive in later plugin versions;
-until then the profiles only shape what Ajour shows.
+trees). Each profile's `createAs` gives the labels an agent's new spec and
+item get (see Creating issues, for agents).
 
 ## Requirements
 

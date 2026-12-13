@@ -45,6 +45,17 @@ type GitHubResponse = Awaited<ReturnType<typeof ajour.http>>;
  * `api.github.com` on GitHub.com and `/api/v3` and `/api/graphql` on GitHub
  * Enterprise Server. The plugin sets no URL and no credential.
  */
+/**
+ * A write GitHub may have made though no answer confirmed it: the request
+ * failed on its way, the connection dropped, or GitHub answered with a 5xx
+ * or an answer the plugin can't read. `mayHaveStarted` is Ajour's hint for
+ * such an outcome (ajour#857, ajour#1091): Ajour then tells whoever asked to
+ * look before writing again, rather than saying nothing happened.
+ */
+export class UnconfirmedWriteError extends Error {
+  readonly mayHaveStarted = true;
+}
+
 export class GitHubClient {
   private readonly connectionId: string;
 
@@ -187,6 +198,16 @@ export class GitHubClient {
   }
 
   /**
+   * A GraphQL mutation. GitHub's errors in its answer, and a refusal such as
+   * a 401 or a 403, mean it made no change. An answer that never came, a 5xx
+   * or one that can't be read throws `UnconfirmedWriteError`: the mutation
+   * may have run.
+   */
+  async mutation<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+    return await this.answer<T>(query, variables, () => false, { write: true });
+  }
+
+  /**
    * A query that answers despite the errors `allow` accepts, given the
    * answer's data. Any other error, or an answer with no data, fails it.
    */
@@ -202,27 +223,63 @@ export class GitHubClient {
     query: string,
     variables: Record<string, unknown>,
     allow: (error: GraphQLError, data: T) => boolean,
+    { write = false }: { write?: boolean } = {},
   ): Promise<T> {
-    const response = await this.send("graphql", { method: "POST", path: "/graphql", body: { query, variables } });
+    const Unconfirmed = write ? UnconfirmedWriteError : Error;
+    let response: GitHubResponse;
+    try {
+      response = await this.send("graphql", { method: "POST", path: "/graphql", body: { query, variables } });
+    } catch (error) {
+      // A read's error stays as it is: callers read its cause, such as the broker's size limit.
+      if (!write) throw error;
+      throw new UnconfirmedWriteError(error instanceof Error ? error.message : "GitHub request failed.", { cause: error });
+    }
 
     if (response.status === 401) {
       throw new Error("GitHub rejected the token. Check that it is valid and not expired.");
     }
     if (!response.ok) {
-      throw new Error(`GitHub request failed with status ${response.status}.`);
+      const Failure = response.status >= 500 ? Unconfirmed : Error;
+      throw new Failure(`GitHub request failed with status ${response.status}.`);
     }
 
-    const payload = (await response.json()) as GraphQLResponse<T>;
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      throw new Unconfirmed("GitHub's answer couldn't be read.", { cause: error });
+    }
+    // An answer that isn't GitHub's envelope, such as one an intermediary
+    // answered for it, says nothing about what GitHub did.
+    if (!isEnvelope<T>(payload)) throw new Unconfirmed("GitHub's answer isn't one GitHub gives.");
     const data = payload.data;
     const errors = (payload.errors ?? []).filter((error) => !(data && allow(error, data)));
     if (errors.length) {
       throw new Error(`GitHub: ${errors.map((error) => error.message).join(" ")}`);
     }
     if (!data) {
-      throw new Error("GitHub returned no data.");
+      // A mutation's answer with no data and no errors confirms nothing.
+      throw new Unconfirmed("GitHub returned no data.");
     }
     return data;
   }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Whether a GraphQL answer has GitHub's shape: an object whose `data` is an
+ * object or null, and whose `errors`, when present, list objects with a message.
+ */
+function isEnvelope<T>(payload: unknown): payload is GraphQLResponse<T> {
+  if (!isObject(payload)) return false;
+  const { data, errors } = payload;
+  if (data !== undefined && data !== null && !isObject(data)) return false;
+  return (
+    errors === undefined ||
+    (Array.isArray(errors) && errors.every((error) => isObject(error) && typeof error.message === "string"))
+  );
 }
 
 /** Throws for a refusal, with GitHub's status and message. */

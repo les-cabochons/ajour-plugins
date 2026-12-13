@@ -1,6 +1,6 @@
 {
   "id": "github",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "apiVersion": 4,
   "displayName": "GitHub",
   "description": "Brings your GitHub issues into the backlog, and the pull requests you wrote or were asked to review.",
@@ -105,7 +105,8 @@
         }
       ],
       "labels": { "write": true },
-      "activity": {}
+      "activity": {},
+      "createItem": {}
     },
     "codeHost": {}
   },
@@ -139,7 +140,7 @@
       "required": true,
       "secret": true,
       "placeholder": "Paste a personal access token",
-      "helpText": "Issues need the Issues permission set to Read and write, to close and reopen them, write their descriptions back, post comments, and change their labels and assignees. Pull requests need read access to pull requests and the repositories, and read:org for team review requests. Reviewing them from Deck needs write access to pull requests."
+      "helpText": "Issues need the Issues permission set to Read and write, to close and reopen them, write their descriptions back, post comments, change their labels and assignees, and let agents create them. Pull requests need read access to pull requests and the repositories, and read:org for team review requests. Reviewing them from Deck needs write access to pull requests."
     },
     {
       "id": "include",
@@ -266,6 +267,14 @@
         "updatePullRequest",
         "mergePullRequest"
       ]
+    },
+    {
+      "id": "createWorkItems",
+      "label": "Create work items",
+      "description": "Let agents create issues and sub-issues through Ajour's MCP server, with their labels, type and assignee.",
+      "tokenScope": "Issues (Read and write)",
+      "always": false,
+      "operations": ["createItem"]
     }
   ],
   "runtime": { "start": "whenNeeded" }

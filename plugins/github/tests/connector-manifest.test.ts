@@ -105,6 +105,8 @@ describe("connector manifest packaging contract", () => {
       specTrees: {},
       // Issue dependencies, read with a profile on (ajour#1080).
       blockers: {},
+      // Issues and sub-issues an agent creates, behind Create work items (ajour#1091).
+      createItem: {},
     });
     expect(rest).toEqual({ codeHost: {} });
   });
@@ -277,7 +279,7 @@ describe("network declaration", () => {
     expect(validManifest.runtime).toEqual({ start: "whenNeeded" });
   });
 
-  it("puts reviewing pull requests behind one access choice, off until the user turns it on", () => {
+  it("puts reviewing pull requests and agents' creates behind their own access choices, off until the user turns them on", () => {
     expect(validManifest.connectionAccess).toEqual([
       {
         id: "reviewPullRequests",
@@ -295,6 +297,15 @@ describe("network declaration", () => {
           "updatePullRequest",
           "mergePullRequest",
         ],
+      },
+      {
+        id: "createWorkItems",
+        label: "Create work items",
+        description:
+          "Let agents create issues and sub-issues through Ajour's MCP server, with their labels, type and assignee.",
+        tokenScope: "Issues (Read and write)",
+        always: false,
+        operations: ["createItem"],
       },
     ]);
   });

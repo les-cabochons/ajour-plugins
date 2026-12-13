@@ -290,6 +290,144 @@ describe("spec trees in a full sync", () => {
     expect(authored?.query).not.toContain("body");
   });
 
+  it("keeps the issues Ajour created through its MCP server, with their trees, whatever the rules say (ajour#1091)", async () => {
+    const calls = gitHubWith([
+      // A spec an agent just created: no sub-issue yet, so no tree top, and nobody has it.
+      { number: 90, author: "me", labels: ["ready-for-agent"] },
+      // One created earlier, named by its reference, with an item someone else has.
+      { number: 91, labels: ["ready-for-agent"] },
+      { number: 92, parent: 91, assignee: "maya" },
+      // The user's own issue that no rule makes a spec, which Ajour didn't create.
+      { number: 93, author: "me" },
+      // Created in a repository whose own rules turn spec trees off.
+      { number: 94, repository: "acme/web" },
+      // Created, then closed, and no longer tracked.
+      { number: 95, state: "CLOSED" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], {
+      specTrees: {
+        rules: [{ treeTop: true }],
+        projects: { "acme/web": [] },
+        created: [
+          "https://github.com/acme/api/issues/90",
+          "acme/api#91",
+          "https://github.com/acme/web/issues/94",
+          "https://github.com/acme/api/issues/95",
+        ],
+      },
+    });
+
+    expect(sourceIds(result.items)).toEqual([90, 91, 92]);
+    expect(result.items.map((item) => item.assignedTo)).toEqual([undefined, undefined, "maya"]);
+    expect(result.contextItems).toEqual([]);
+    // The created issues are read by name, in one batch, never searched for.
+    const named = calls.filter((call) => Object.keys(call.variables).some((key) => /^n\d+$/.test(key)));
+    expect(named.map((call) => Object.keys(call.variables).filter((key) => /^n\d+$/.test(key)).length)).toContain(3);
+  });
+
+  it("leaves out a created issue GitHub forbids the token to read, and syncs the rest (ajour#1091)", async () => {
+    // An organization turned on SAML or an IP allow list: GitHub forbids that alias alone.
+    gitHubWith([{ number: 90, labels: ["ready-for-agent"] }], {
+      answer: (call, answered) => {
+        if (!Object.values(call.variables).includes("locked")) return undefined;
+        const data = answered() as Record<string, unknown>;
+        const alias = Object.keys(call.variables).find((key) => call.variables[key] === "locked")!.replace("o", "i");
+        return new PartialAnswer({ ...data, [alias]: null }, [
+          {
+            type: "FORBIDDEN",
+            path: [alias],
+            message: "Resource protected by organization SAML enforcement.",
+          },
+        ]);
+      },
+    });
+
+    const result = await syncIssues(config, connection, [], {
+      specTrees: {
+        rules: [{ treeTop: true }],
+        created: ["https://github.com/acme/api/issues/90", "https://github.com/locked/api/issues/5"],
+      },
+    });
+
+    expect(sourceIds(result.items)).toEqual([90]);
+  });
+
+  it("reads a created issue GitHub forbids only once, though Ajour tracks it and it is an assigned issue's parent (ajour#1091)", async () => {
+    // SAML turned on after Ajour imported locked/api#5: every read of it is forbidden.
+    const calls = gitHubWith(
+      [
+        { number: 5, repository: "locked/api" },
+        { number: 96, assignee: "me", parent: 5 },
+      ],
+      {
+        answer: (call, answered) => {
+          const aliases = Object.keys(call.variables).filter((key) => /^o\d+$/.test(key) && call.variables[key] === "locked");
+          if (aliases.length === 0) return undefined;
+          const data = answered() as Record<string, unknown>;
+          return new PartialAnswer(
+            { ...data, ...Object.fromEntries(aliases.map((key) => [key.replace("o", "i"), null])) },
+            aliases.map((key) => ({
+              type: "FORBIDDEN",
+              path: [key.replace("o", "i")],
+              message: "Resource protected by organization SAML enforcement.",
+            })),
+          );
+        },
+      },
+    );
+    const tracked = [{ localWorkItemId: "local-5", sourceId: "https://github.com/locked/api/issues/5" }];
+
+    const result = await syncIssues(config, connection, tracked, {
+      specTrees: { rules: [{ treeTop: true }], created: ["https://github.com/locked/api/issues/5"] },
+    });
+
+    expect(sourceIds(result.items)).toEqual([96]);
+    const lockedReads = calls.filter((call) => Object.values(call.variables).includes("locked"));
+    expect(lockedReads).toHaveLength(1);
+  });
+
+  it("reads each created issue once: an assigned one from the search, a closed tracked one only by name (ajour#1091)", async () => {
+    const calls = gitHubWith([
+      { number: 90, assignee: "me", labels: ["ready-for-agent"] },
+      { number: 95, state: "CLOSED" },
+    ]);
+    const tracked = [{ localWorkItemId: "local-95", sourceId: "https://github.com/acme/api/issues/95" }];
+
+    const result = await syncIssues(config, connection, tracked, {
+      specTrees: {
+        rules: [{ treeTop: true }],
+        created: ["https://github.com/acme/api/issues/90", "https://github.com/acme/api/issues/95"],
+      },
+    });
+
+    expect(sourceIds(result.items)).toEqual([90, 95]);
+    const numbersRead = calls.flatMap((call) =>
+      Object.entries(call.variables).flatMap(([key, value]) => (/^n\d+$/.test(key) ? [value] : [])),
+    );
+    expect(numbersRead).toEqual([95]);
+  });
+
+  it("keeps a long repository's whole name and references, on candidates and context items (ajour#1091)", async () => {
+    // GitHub's longest: a 39-character owner and a 100-character name.
+    const repository = `${"o".repeat(39)}/${"r".repeat(100)}`;
+    gitHubWith([
+      { number: 12000, repository },
+      { number: 12345, repository, labels: ["ready-for-agent"], parent: 12000 },
+      { number: 12346, repository, parent: 12345, assignee: "me" },
+    ]);
+
+    const result = await syncIssues(buildGitHubConfig(pluginConnection()), connection, [], {
+      specTrees: { rules: [{ labels: ["ready-for-agent"] }], created: [`https://github.com/${repository}/issues/12345`] },
+    });
+
+    expect(result.items.map((item) => [item.externalId, item.projectName])).toEqual([
+      [`${repository}#12346`, repository],
+      [`${repository}#12345`, repository],
+    ]);
+    expect(result.contextItems?.map((item) => item.externalId)).toEqual([`${repository}#12000`]);
+  });
+
   it("follows a repository's own rules, and leaves out sub-issues of repositories the connection leaves out", async () => {
     gitHubWith([
       { number: 50, assignee: "me", repository: "acme/web" },

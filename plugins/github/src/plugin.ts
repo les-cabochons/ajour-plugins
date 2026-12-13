@@ -4,7 +4,13 @@ import { listIssueActivity } from "./activity.ts";
 import { searchIssueAssignees } from "./assignees.ts";
 import { listIssueComments, postIssueComment } from "./comments.ts";
 import { buildGitHubConfig } from "./config.ts";
-import type { BacklogItemActivityRequest, BacklogItemActivityResult } from "./contract.ts";
+import type {
+  BacklogCreateItemRequest,
+  BacklogCreateItemResult,
+  BacklogItemActivityRequest,
+  BacklogItemActivityResult,
+} from "./contract.ts";
+import { createIssue } from "./create.ts";
 import { readIssueDescription, writeIssueDescription } from "./description-source.ts";
 import { fetchViewer, GitHubClient, syncPullRequests as syncGitHubPullRequests } from "./github.ts";
 import { listIssueSettleStates, syncIssues, writeIssueSettle } from "./issues.ts";
@@ -182,3 +188,19 @@ export const postItemComment: NonNullable<PluginModule["postItemComment"]> = asy
 /** Writes the user's edit, unless the issue's body changed since it was read. */
 export const writeDescription: NonNullable<PluginModule["writeDescription"]> = async (connection, request) =>
   await writeIssueDescription(buildGitHubConfig(connection), request);
+
+/**
+ * An issue an agent creates through Ajour's MCP server (ajour#1091), only
+ * while the connection's Create work items choice is on. Ajour's broker
+ * can't tell a GraphQL mutation from a query, so the plugin checks the
+ * choice too, as Deck's author actions check Review pull requests.
+ */
+export const createItem = async (
+  connection: PluginConnection,
+  request: BacklogCreateItemRequest,
+): Promise<BacklogCreateItemResult> => {
+  if (!connection.access.includes("createWorkItems")) {
+    throw new Error("Turn on Create work items (createWorkItems) for this connection to let agents create issues.");
+  }
+  return await createIssue(buildGitHubConfig(connection), request);
+};

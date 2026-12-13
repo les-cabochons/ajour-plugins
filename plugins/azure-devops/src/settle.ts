@@ -10,6 +10,12 @@ import {
   type AzureDevOpsConnectionInput,
   type AzureWorkItem,
 } from "./azure-devops.ts";
+import {
+  blockerOperations,
+  changesBlockers,
+  checkBlockers,
+  readWithRelations,
+} from "./blockers.ts";
 import type {
   ConnectorSettleStatesResult,
   ConnectorSettleWriteRequest,
@@ -30,7 +36,7 @@ import {
 /**
  * Settling a backlog item from Ajour: the states its work item type can move
  * to, and the write of a new state, priority, assignee, title or several of
- * them.
+ * them, with tags and blockers.
  * See Ajour's ADR 0001.
  */
 
@@ -116,7 +122,8 @@ function tagsAfter(current: readonly string[], add: readonly string[], remove: r
  * Writes the settle's changed fields in one update: a title goes to
  * System.Title (ajour#1094). Tags to add and remove are applied to the
  * item's System.Tags as read just before, and the update only applies at
- * that revision (ajour#1082). Priority goes to the
+ * that revision (ajour#1082), as are blockers to link and unlink, read
+ * with the item's links (ajour#1093). Priority goes to the
  * connection's priority field, which must be set to write a priority. The
  * field gets the lowest value of the level's range. An assignee is a
  * uniqueName, and null unassigns.
@@ -165,31 +172,46 @@ export async function writeAzureSettle(
     fields["System.AssignedTo"] = assignee ?? "";
   }
 
+  const blockers = { add: request.addBlockedBy, remove: request.removeBlockedBy };
+  checkBlockers(config, id, blockers);
+  const writesTags = Boolean(request.addLabels?.length || request.removeLabels?.length);
+  const addTags = (request.addLabels ?? []).map(requireTagName);
+  const removeTags = (request.removeLabels ?? []).map(requireTagName);
+
   let read: AzureWorkItem | undefined;
-  if (request.addLabels?.length || request.removeLabels?.length) {
-    const add = (request.addLabels ?? []).map(requireTagName);
-    const remove = (request.removeLabels ?? []).map(requireTagName);
+  if (changesBlockers(blockers)) {
+    read = await readWithRelations(config, id);
+  } else if (writesTags) {
     read = await requestAzureDevOps<AzureWorkItem>(config, `/_apis/wit/workitems/${id}`, {
       query: {
         fields: "System.Tags,System.State,System.WorkItemType,System.TeamProject",
         "api-version": "7.1",
       },
     });
-    const tags = tagsAfter(tagsIn(read.fields?.["System.Tags"]), add, remove);
+  }
+  if (read && writesTags) {
+    const tags = tagsAfter(tagsIn(read.fields?.["System.Tags"]), addTags, removeTags);
     // An empty value clears the tags.
     if (tags !== undefined) fields["System.Tags"] = tags;
   }
+  const relations = read && changesBlockers(blockers) ? blockerOperations(config, id, read, blockers) : [];
 
-  const atRevision = fields["System.Tags"] !== undefined ? read?.rev : undefined;
+  // Tags and links are built from what was read, so the update only applies at that revision.
+  const readTags = fields["System.Tags"] !== undefined;
+  const readLinks = relations.length > 0;
+  const atRevision = readTags || readLinks ? read?.rev : undefined;
   let updated: AzureWorkItem | undefined;
   try {
-    updated = (await updateAzureWorkItemFields(config, String(id), fields, { atRevision })) ?? read;
+    updated =
+      (await updateAzureWorkItemFields(config, String(id), fields, { atRevision, relations })) ?? read;
   } catch (error) {
-    if (atRevision !== undefined && isRevisionConflict(error)) throw new Error(TAGS_CHANGED);
+    if (atRevision !== undefined && isRevisionConflict(error)) {
+      throw new Error(changedSinceRead(readTags, readLinks));
+    }
     throw error;
   }
   if (!updated) {
-    throw new Error("A settle write needs a state, a priority, an assignee, a title or tags.");
+    throw new Error("A settle write needs a state, a priority, an assignee, a title, tags or blockers.");
   }
 
   const state = normalizeDisplayValue(updated.fields?.["System.State"]);
@@ -213,8 +235,11 @@ export async function writeAzureSettle(
   };
 }
 
-const TAGS_CHANGED =
-  "The work item changed after Ajour read its tags. Settle again, or turn off Hand back to the agent.";
+/** Why an update at the revision read was refused, naming what was read. */
+function changedSinceRead(tags: boolean, links: boolean) {
+  const read = tags && links ? "tags and links" : links ? "links" : "tags";
+  return `The work item changed after Ajour read its ${read}. Settle again, or turn off Hand back to the agent.`;
+}
 
 /**
  * Whether Azure DevOps refused an update because its `test /rev` failed:

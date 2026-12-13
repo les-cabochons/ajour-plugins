@@ -3,6 +3,7 @@ import {
   syncAzureDevOpsConnection,
   type AzureDevOpsConnectionInput,
 } from "../src/azure-devops.ts";
+import { writeBlockers } from "../src/blockers.ts";
 import { listAzureSettleStates, writeAzureSettle } from "../src/settle.ts";
 import {
   DEFAULT_PRIORITY_LEVEL_VALUES,
@@ -71,6 +72,7 @@ function fakeAzureDevOps({
   revAfterPatch,
   rev,
   conflict,
+  relations = {},
 }: {
   items: Record<number, Record<string, unknown>>;
   queryIds?: number[];
@@ -84,6 +86,8 @@ function fakeAzureDevOps({
   rev?: number;
   /** How a PATCH whose `test /rev` fails is refused: someone changed the item since. */
   conflict?: { status: number; message: string };
+  /** Each item's links, which a GET answers and a PATCH's `/relations` operations change. */
+  relations?: Record<number, Array<{ rel: string; url: string }>>;
 }) {
   const patches: Array<{ id: number; body: unknown }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -118,6 +122,15 @@ function fakeAzureDevOps({
           return json({ message: conflict.message, typeKey: "TestOperationFailedException" }, conflict.status);
         }
         for (const operation of body) {
+          if (operation.path === "/relations/-") {
+            relations[id] = [...(relations[id] ?? []), operation.value as { rel: string; url: string }];
+            continue;
+          }
+          const removed = /^\/relations\/(\d+)$/.exec(operation.path);
+          if (removed) {
+            relations[id] = (relations[id] ?? []).filter((_, index) => index !== Number(removed[1]));
+            continue;
+          }
           if (!operation.path.startsWith("/fields/")) continue;
           items[id] = { ...items[id], [operation.path.replace("/fields/", "")]: operation.value };
         }
@@ -126,7 +139,12 @@ function fakeAzureDevOps({
           return json({ id, rev: revAfterPatch, fields: items[id] });
         }
       }
-      return json({ id, ...(rev !== undefined ? { rev } : {}), fields: items[id] });
+      return json({
+        id,
+        ...(rev !== undefined ? { rev } : {}),
+        fields: items[id],
+        ...(relations[id] ? { relations: relations[id] } : {}),
+      });
     }
     throw new Error(`Unexpected request: ${url}`);
   });
@@ -365,7 +383,7 @@ describe("Azure DevOps settle", () => {
     const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") } });
 
     await expect(writeAzureSettle(buildConnection(), { sourceId: sourceId(7) })).rejects.toThrow(
-      "A settle write needs a state, a priority, an assignee, a title or tags.",
+      "A settle write needs a state, a priority, an assignee, a title, tags or blockers.",
     );
     await expect(
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), assignee: "  " }),
@@ -574,5 +592,118 @@ describe("tag writes (ajour#1082)", () => {
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addLabels: ["a;b"] }),
     ).rejects.toThrow('"a;b" can\'t be an Azure DevOps tag: tags can\'t hold a semicolon.');
     expect(azure.patches).toEqual([]);
+  });
+});
+
+describe("blocker writes (ajour#1093)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const PREDECESSOR = "System.LinkTypes.Dependency-Reverse";
+  const link = (id: number) => `${ORG}/_apis/wit/workItems/${id}`;
+
+  it("links and unlinks predecessors in the same update as the tags, which the revision guards", async () => {
+    const relations = {
+      7: [
+        { rel: "System.LinkTypes.Hierarchy-Reverse", url: link(1) },
+        { rel: PREDECESSOR, url: link(8) },
+        { rel: PREDECESSOR, url: link(9) },
+      ],
+    };
+    const azure = fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active", { "System.Tags": "triage" }), 10: task("Ship API", "Active") },
+      rev: 4,
+      relations,
+    });
+
+    await writeAzureSettle(buildConnection(), {
+      sourceId: sourceId(7),
+      addLabels: ["ready-for-agent"],
+      addBlockedBy: [sourceId(10)],
+      removeBlockedBy: [sourceId(8), sourceId(9)],
+    });
+
+    // The links are read with the item, one read for the tags and links.
+    const reads = azure.requests.filter(
+      (request) => request.method.toUpperCase() === "GET" && JSON.stringify(request).includes("workitems/7"),
+    );
+    expect(reads).toHaveLength(1);
+    expect(JSON.stringify(reads[0])).toContain("relations");
+    expect(azure.patches.map((patch) => patch.body)).toEqual([
+      [
+        { op: "test", path: "/rev", value: 4 },
+        { op: "add", path: "/fields/System.Tags", value: "triage; ready-for-agent" },
+        // Removed from the last index down, so each index still names its link.
+        { op: "remove", path: "/relations/2" },
+        { op: "remove", path: "/relations/1" },
+        { op: "add", path: "/relations/-", value: { rel: PREDECESSOR, url: link(10) } },
+      ],
+    ]);
+    expect(relations[7]).toEqual([
+      { rel: "System.LinkTypes.Hierarchy-Reverse", url: link(1) },
+      { rel: PREDECESSOR, url: link(10) },
+    ]);
+  });
+
+  it("writes nothing for a blocker already linked or one not linked to remove, and leaves a successor link alone", async () => {
+    const azure = fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active") },
+      rev: 2,
+      relations: { 7: [{ rel: PREDECESSOR, url: link(8) }, { rel: "System.LinkTypes.Dependency-Forward", url: link(9) }] },
+    });
+
+    await expect(
+      writeAzureSettle(buildConnection(), {
+        sourceId: sourceId(7),
+        addBlockedBy: [sourceId(8)],
+        removeBlockedBy: [sourceId(9)],
+      }),
+    ).resolves.toMatchObject({ state: "Active" });
+    expect(azure.patches).toEqual([]);
+  });
+
+  it("refuses a blocker from another organization, and the item itself, before writing", async () => {
+    const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") }, rev: 1 });
+    await expect(
+      writeAzureSettle(buildConnection(), {
+        sourceId: sourceId(7),
+        addBlockedBy: ["https://dev.azure.com/fabrikam/Mercury/_workitems/edit/8"],
+      }),
+    ).rejects.toThrow('"https://dev.azure.com/fabrikam/Mercury/_workitems/edit/8" is not an Azure DevOps work item.');
+    await expect(
+      writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addBlockedBy: [sourceId(7)] }),
+    ).rejects.toThrow("A work item can't block itself.");
+    expect(azure.patches).toEqual([]);
+  });
+
+  it("says the links changed when the revision moved on before they were written", async () => {
+    fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active") },
+      rev: 12,
+      conflict: { status: 409, message: "TF26071: This work item has been changed by someone else since you opened it." },
+    });
+    await expect(
+      writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addBlockedBy: [sourceId(8)] }),
+    ).rejects.toThrow(
+      "The work item changed after Ajour read its links. Settle again, or turn off Hand back to the agent.",
+    );
+  });
+
+  it("links the blockers of an item on its own, as a create does after it makes the item", async () => {
+    const relations: Record<number, Array<{ rel: string; url: string }>> = {};
+    const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "New") }, rev: 1, relations });
+
+    await writeBlockers(buildConnection(), 7, { add: [sourceId(8), sourceId(9)] });
+
+    expect(azure.patches.map((patch) => patch.body)).toEqual([
+      [
+        { op: "test", path: "/rev", value: 1 },
+        { op: "add", path: "/relations/-", value: { rel: PREDECESSOR, url: link(8) } },
+        { op: "add", path: "/relations/-", value: { rel: PREDECESSOR, url: link(9) } },
+      ],
+    ]);
+    expect(relations[7]).toHaveLength(2);
   });
 });

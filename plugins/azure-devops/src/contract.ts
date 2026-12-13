@@ -197,6 +197,9 @@ export interface ConnectorSettleWriteRequest {
   /** Tags to add and remove in System.Tags, with `connector.labels.write` (ajour#1082). */
   addLabels?: string[];
   removeLabels?: string[];
+  /** Predecessors' source ids to link and unlink, with `connector.blockers.write` (ajour#1093). */
+  addBlockedBy?: string[];
+  removeBlockedBy?: string[];
 }
 
 /** The item's values in Azure DevOps after the write. */

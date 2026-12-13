@@ -327,8 +327,11 @@ you read in Needs you is the newest comment that starts with `Needs you:`.
 
 Spec progress counts the Scrum process's states: New and Approved as not
 started, In Progress and Committed as in progress, Done as done and Removed
-as dropped. Any other state, such as one your process adds, counts by its
-state category; copy the profile to name it. Agents create a spec as a
+as dropped, and also Resolved as in review and Closed as done. Any other
+state, such as one your process adds, counts by its state category; copy the
+profile to name it. When a Feature's state disagrees with its progress, the
+one-click move offers the first of these states in the progress's bucket,
+and only when the project has that state. Agents create a spec as a
 Feature, its backlog items as Product Backlog Items and their subitems as
 Tasks, with no tags until a With change adds them. The handoff prompts are
 `/implement-spec {{item.url}}` for a spec and `/implement {{item.url}}` for a

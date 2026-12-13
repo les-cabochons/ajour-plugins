@@ -38,7 +38,7 @@
         {
           "id": "feature-pbi-task",
           "name": "Feature → PBI → Task",
-          "description": "A Feature is the spec, any child of it a backlog item, and the Tasks below are subitems. The ready-for-human and ready-for-agent tags say who has a Task; a done one is with nobody.",
+          "description": "A Feature is the spec, any child of it a backlog item, and the work items below those, such as Tasks, subitems. The ready-for-human and ready-for-agent tags say who has a Task; a done one is with nobody.",
           "spec": { "itemTypes": ["Feature"] },
           "levels": { "subitemTypes": ["Task"] },
           "with": [
@@ -76,7 +76,9 @@
             "Approved": "notStarted",
             "In Progress": "inProgress",
             "Committed": "inProgress",
+            "Resolved": "inReview",
             "Done": "done",
+            "Closed": "done",
             "Removed": "dropped"
           },
           "createAs": {

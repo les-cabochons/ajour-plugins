@@ -206,13 +206,16 @@ describe("connector manifest packaging contract", () => {
       nobody: { removeLabels: ["ready-for-agent", "ready-for-human"], assignee: "unassigned" },
     });
     expect(profile.reasonMarker).toBe("Needs you:");
-    // The Scrum process's states. Others fall back to their state category.
+    // The Scrum process's states first, so a spec's one-click move offers them,
+    // then the generic Resolved and Closed. Others fall back to their state category.
     expect(profile.stateBuckets).toEqual({
       New: "notStarted",
       Approved: "notStarted",
       "In Progress": "inProgress",
       Committed: "inProgress",
+      Resolved: "inReview",
       Done: "done",
+      Closed: "done",
       Removed: "dropped",
     });
     // Triage tags come from the With change on creation, never the type's default.

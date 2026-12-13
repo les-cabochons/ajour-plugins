@@ -438,9 +438,11 @@ project's root iteration). `area` and `iteration` replace either, written
 whole (`Mercury\Payments`) or under the project (`Payments`, or
 `Payments/Cards`). One request (`POST /{project}/_apis/wit/workitems/${type}`)
 sets every field and the parent link (`System.LinkTypes.Hierarchy-Reverse`)
-at once, so Azure DevOps makes all of it or none of it. The description goes
-in the Markdown field format, as a description Ajour writes to an item that
-already keeps Markdown. Tags that don't exist yet are added, as a settle
+at once, so Azure DevOps makes all of it or none of it. On Azure DevOps
+Services the description goes in the Markdown field format, as a description
+Ajour writes to an item that already keeps Markdown; Azure DevOps Server keeps
+descriptions as HTML, so there the plugin converts the Markdown to HTML, as it
+does for a description written to an item without one. Tags that don't exist yet are added, as a settle
 adds them. The plugin never deletes a work item. It needs Work Items (Read &
 write).
 

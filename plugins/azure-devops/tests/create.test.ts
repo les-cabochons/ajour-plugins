@@ -191,6 +191,24 @@ describe("createItem", () => {
     });
   });
 
+  it("writes the description as HTML on Azure DevOps Server, which keeps descriptions as HTML", async () => {
+    const server = "https://tfs.contoso.com/tfs/DefaultCollection";
+    const fake = installAjour(() => json(createdItem(44, { "System.Title": "Checkout v2" })), {
+      baseAddress: server,
+    });
+
+    await createItem(pluginConnection({ organizationUrl: server }), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+      description: "Pay in **one** step.",
+    });
+
+    const sent = operationsOf(creates(fake.requests)[0]!);
+    expect(sent["/fields/System.Description"]).toBe("<div>Pay in <strong>one</strong> step.</div>");
+    expect(sent).not.toHaveProperty("/multilineFieldsFormat/System.Description");
+  });
+
   it("goes through the organization's address when the connection saved a project URL", async () => {
     const fake = installAjour(
       (request) => json(createdItem(43, { "System.Title": "Checkout v2" })),

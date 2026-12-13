@@ -859,7 +859,7 @@ export interface BacklogCreateItemRequest {
   /** The work item type, such as Feature. Azure DevOps has no default type. */
   itemType?: string;
   title: string;
-  /** Markdown, written in the Markdown field format. */
+  /** Markdown: written in the Markdown field format on Azure DevOps Services, as HTML on Azure DevOps Server. */
   description?: string;
   /** The parent's source id: the new item is its child, in its area and iteration. */
   parentSourceId?: string;

@@ -9,6 +9,7 @@ import {
 } from "./azure-devops.ts";
 import { toAzureMarkdown } from "./comments.ts";
 import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
+import { markdownToHtml } from "./markdown-html.ts";
 import { organizationRootUrl } from "./pull-request-config.ts";
 import { requireTagName } from "./settle.ts";
 
@@ -140,6 +141,26 @@ function linksParent(item: AzureWorkItem, parentId: number) {
   });
 }
 
+/**
+ * Whether the connection is on Azure DevOps Services, whose work items take
+ * the Markdown field format. Azure DevOps Server keeps descriptions as HTML.
+ */
+function takesMarkdown(organizationUrl: string) {
+  const host = new URL(organizationUrl).hostname.toLowerCase();
+  return host === "dev.azure.com" || host.endsWith(".visualstudio.com");
+}
+
+/** The description's operations: Markdown on Azure DevOps Services, HTML on Azure DevOps Server. */
+function descriptionOperations(organizationUrl: string, description: string) {
+  if (!takesMarkdown(organizationUrl)) {
+    return [{ op: "add", path: "/fields/System.Description", value: markdownToHtml(description) }];
+  }
+  return [
+    { op: "add", path: "/fields/System.Description", value: toAzureMarkdown(description) },
+    { op: "add", path: "/multilineFieldsFormat/System.Description", value: "Markdown" },
+  ];
+}
+
 const clamp = (text: string) => (text.length <= MISSING_MAX ? text : `${text.slice(0, MISSING_MAX - 3).trimEnd()}...`);
 
 export async function createAzureWorkItem(
@@ -155,20 +176,15 @@ export async function createAzureWorkItem(
   const iteration = request.iteration ? pathInProject(project, request.iteration) : (parent?.iteration ?? project);
   const tags = tagsOf(request.labels ?? []);
 
-  const field = (name: string, value: string) => ({ op: "add", path: `/fields/${name}`, value });
+  const addField = (name: string, value: string) => ({ op: "add", path: `/fields/${name}`, value });
   const operations = [
-    field("System.Title", request.title),
-    field("System.AreaPath", area),
-    field("System.IterationPath", iteration),
-    ...(request.description
-      ? [
-          field("System.Description", toAzureMarkdown(request.description)),
-          { op: "add", path: "/multilineFieldsFormat/System.Description", value: "Markdown" },
-        ]
-      : []),
-    ...(tags ? [field("System.Tags", tags)] : []),
-    ...(request.assignee ? [field("System.AssignedTo", request.assignee)] : []),
-    ...(request.state ? [field("System.State", request.state)] : []),
+    addField("System.Title", request.title),
+    addField("System.AreaPath", area),
+    addField("System.IterationPath", iteration),
+    ...(request.description ? descriptionOperations(config.organizationUrl, request.description) : []),
+    ...(tags ? [addField("System.Tags", tags)] : []),
+    ...(request.assignee ? [addField("System.AssignedTo", request.assignee)] : []),
+    ...(request.state ? [addField("System.State", request.state)] : []),
     ...(parent ? [{ op: "add", path: "/relations/-", value: { rel: PARENT_LINK, url: parent.url } }] : []),
   ];
 

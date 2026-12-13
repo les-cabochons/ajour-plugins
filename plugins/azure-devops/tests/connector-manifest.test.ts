@@ -180,6 +180,56 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
+  it("ships the Feature → PBI → Task process profile (ajour#1090)", () => {
+    const profiles = validManifest.capabilities.connector.processProfiles;
+    expect(profiles.map((profile: { id: string; name: string }) => [profile.id, profile.name])).toEqual([
+      ["feature-pbi-task", "Feature → PBI → Task"],
+    ]);
+    const [profile] = profiles;
+    // A Feature is the spec, any child of it a backlog item, Tasks below subitems.
+    expect(profile.spec).toEqual({ itemTypes: ["Feature"] });
+    expect(profile.levels).toEqual({ subitemTypes: ["Task"] });
+    // First match wins. A done or dropped item is with nobody before any tag
+    // counts, since the skills leave ready-for-agent on a done Task.
+    expect(profile.with).toEqual([
+      { when: { done: true }, with: "nobody" },
+      { when: { labels: ["ready-for-human"] }, with: "you" },
+      { when: { labels: ["ready-for-agent"] }, with: "agent" },
+      { when: { itemTypes: ["Task"], assignee: "me", done: false }, with: "you" },
+      { when: { assignee: "agent" }, with: "agent" },
+    ]);
+    // Agents work as the user, so putting an item with nobody unassigns it as
+    // well as clearing both tags: assigned to the user, a Task would be yours.
+    expect(profile.withChanges).toEqual({
+      you: { addLabels: ["ready-for-human"], removeLabels: ["ready-for-agent"], assignee: "me" },
+      agent: { addLabels: ["ready-for-agent"], removeLabels: ["ready-for-human"] },
+      nobody: { removeLabels: ["ready-for-agent", "ready-for-human"], assignee: "unassigned" },
+    });
+    expect(profile.reasonMarker).toBe("Needs you:");
+    // The Scrum process's states first, so a spec's one-click move offers them,
+    // then the generic Resolved and Closed. Others fall back to their state category.
+    expect(profile.stateBuckets).toEqual({
+      New: "notStarted",
+      Approved: "notStarted",
+      "In Progress": "inProgress",
+      Committed: "inProgress",
+      Resolved: "inReview",
+      Done: "done",
+      Closed: "done",
+      Removed: "dropped",
+    });
+    // Triage tags come from the With change on creation, never the type's default.
+    expect(profile.createAs).toEqual({
+      spec: { itemType: "Feature" },
+      item: { itemType: "Product Backlog Item" },
+      subitem: { itemType: "Task" },
+    });
+    expect(profile.handoffPrompts).toEqual({
+      spec: "/implement-spec {{item.url}}",
+      item: "/implement {{item.url}}",
+    });
+  });
+
   it("declares the assign capability and rejects a non-boolean one", () => {
     expect(validManifest.capabilities.connector.assign).toBe(true);
 

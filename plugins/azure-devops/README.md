@@ -101,8 +101,9 @@ Each connection chooses what it may do. Ajour shows the choices with the token
 scope each needs, refuses an operation whose choice is off before the plugin
 runs, and its broker refuses a request to an endpoint whose choice is off. The
 ids are the ones Ajour gave this plugin on API 3, so a connection keeps its
-choices. Review pull requests came in 2.6.0: an update to it asks for consent
-once, and it starts off on every connection.
+choices. Review pull requests came in 2.6.0 and Create work items in 2.31.0:
+an update to either asks for consent once, and each starts off on every
+connection.
 
 | Choice                                | Token scope                                        | Unlocks                                                                                                                     |
 | ------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -111,6 +112,7 @@ once, and it starts off on every connection.
 | Pull requests                         | Code (Read), and Project and Team (Read) for teams | Pull request sync and Deck's reads: changes, conversation and checks                                                        |
 | Review pull requests                  | Code (Read & write)                                | Deck's comments, reviews and votes, and the other pull request writes                                                       |
 | Search people across the organisation | Identity (Read)                                    | Mention and assignee suggestions from the organization's identities, for a typed query                                      |
+| Create work items                     | Work Items (Read & write)                          | Agents' creates through Ajour's MCP server (`createItem`): specs, backlog items and subitems                                |
 
 A sync on a connection that can't edit work items still reads everything:
 Ajour holds the estimates it would upload for the user to review, so the
@@ -136,6 +138,7 @@ and its broker refuses anything else. Paths are under the Organization URL;
 | GET           | `/_apis/wit/workItems/*/updates`                                                                               | Read the backlog                      |
 | GET           | `/*/_apis/wit/workItems/*/comments`, `/*/_apis/wit/workItems/*/comments/*`                                     | Read the backlog                      |
 | PATCH         | `/_apis/wit/workitems/*` (as `application/json-patch+json`)                                                    | Edit work items                       |
+| POST          | `/*/_apis/wit/workitems/*`, a create in a project (as `application/json-patch+json`)                           | Create work items                     |
 | POST          | `/*/_apis/wit/workItems/*/comments`                                                                            | Edit work items                       |
 | PATCH, DELETE | `/*/_apis/wit/workItems/*/comments/*`                                                                          | Edit work items                       |
 | PUT, DELETE   | `/*/_apis/wit/workItems/*/comments/*/reactions/*`                                                              | Edit work items                       |
@@ -403,10 +406,53 @@ or you turn the process profile off, the connection does not sync at all
 (les-cabochons/ajour#1129 would let the plugin send what it could read, with
 nothing archived).
 
+Ajour also sends the work items an agent created on the connection through
+its MCP server (`created`, les-cabochons/ajour#1091): the plugin reads those
+it hasn't read yet, 200 to a batch read with the other context reads, and
+each open one is the top of a tree whatever the rules say, while its
+project's rules are on. So a backlog item an agent filed at the top of a
+project, which nobody has yet and which no spec holds, stays in Backlog.
+
 A changed-since check reads no tree: the trees refresh at the next full sync,
 and a check never removes one. Nor does a sync of source ids, such as a
 refresh or an upload of one item: it reads just those work items, whoever
 has them, as it always has.
+
+## Creating work items, for agents
+
+The manifest declares `createItem` with `areaAndIteration`
+(les-cabochons/ajour#1092), so an agent can create a work item through
+Ajour's MCP server, with `create_spec` or `create_work_item`. Ajour asks for
+it only while the connection's **Create work items** access choice is on, and
+its broker refuses the create's endpoint without it. Ajour gives the
+project, the title and Markdown description, the work item type and tags its
+process profile creates the item with (Feature → PBI → Task creates a spec
+as a Feature, an item as a Product Backlog Item and a subitem as a Task), the
+assignee for a With change, the parent, and the area and iteration an agent
+asked for.
+
+A child goes in its parent's project, area path and iteration, which the
+plugin reads from the parent first. A spec, or another item created at the
+top of a project, goes in the project's root area with no iteration (the
+project's root iteration). `area` and `iteration` replace either, written
+whole (`Mercury\Payments`) or under the project (`Payments`, or
+`Payments/Cards`). One request (`POST /{project}/_apis/wit/workitems/${type}`)
+sets every field and the parent link (`System.LinkTypes.Hierarchy-Reverse`)
+at once, so Azure DevOps makes all of it or none of it. The description goes
+in the Markdown field format, as a description Ajour writes to an item that
+already keeps Markdown. Tags that don't exist yet are added, as a settle
+adds them. The plugin never deletes a work item. It needs Work Items (Read &
+write).
+
+A failed create says whether Azure DevOps may have made the item. A failed
+read of the parent, a request the broker didn't send, a sign-in answer or
+another refusal (4xx) means it didn't; a required field Ajour doesn't set is
+named, as `Custom.Risk` and Azure DevOps's own rule message. When no answer
+confirmed the create, because the connection dropped, the request timed out,
+Azure DevOps answered with a 5xx or something that doesn't name the new work
+item, the error carries `mayHaveStarted`, and Ajour tells the agent to look
+for it before creating it again. An answer that doesn't show the parent link
+names the link as possibly missing, with the new item.
 
 ## Blocking links
 

@@ -17,6 +17,7 @@ import { hiddenTypeClauses, isHiddenTypeName } from "./hidden-types.ts";
 import {
   anySpecRule,
   isSpec,
+  rulesFor,
   specCondition,
   type SpecFacts,
   type SpecTrees,
@@ -1057,7 +1058,7 @@ function workItemTypeFieldCacheKey(projectName: string, workItemType: string) {
   return `${normalizeLookupValue(projectName)}\u0000${normalizeLookupValue(workItemType)}`;
 }
 
-function buildSourceUrl(
+export function buildSourceUrl(
   config: AzureDevOpsConnectionInput,
   workItem: AzureWorkItem,
 ) {
@@ -1546,6 +1547,20 @@ async function findSpecs(
   for (const id of authored) {
     const item = allItems.get(id);
     if (item && isSpec(scope, specFactsOf(item))) addSpec(item);
+  }
+
+  // The items an agent created through Ajour, each a tree top whatever the
+  // rules say, while its project's rules are on: a backlog item filed at the
+  // top that nobody has yet stays.
+  const created = [
+    ...new Set(
+      (scope.created ?? []).flatMap((sourceId) => parseAzureWorkItemId(sourceId, config.organizationUrl) ?? []),
+    ),
+  ];
+  await reader.read(created.filter((id) => !allItems.has(id)), false);
+  for (const id of created) {
+    const item = allItems.get(id);
+    if (item && rulesFor(scope, getProjectName(item) ?? "").length > 0) addSpec(item);
   }
   return specIds;
 }

@@ -136,6 +136,32 @@ describe("Azure DevOps spec trees", () => {
     expect(batches(requests).every((batch) => batch.ids.length <= 200)).toBe(true);
   });
 
+  it("brings the tree of each item an agent created through Ajour, whatever the rules say, while its project's rules are on (ajour#1092)", async () => {
+    const fixture = fixtureWith(
+      // Filed at the top by an agent: no spec, nobody's, no parent.
+      workItem(20, "Product Backlog Item"),
+      workItem(21, "Task", {}, { parent: 20 }),
+      workItem(30, "Product Backlog Item", { "System.State": "Done" }),
+    );
+    serveFixture(fixture);
+
+    const result = await plugin.syncConnection!(connection(), [], {
+      specTrees: { ...FEATURES, created: [sourceId(20), sourceId(30), "https://example.com/not-azure"] },
+    } as never);
+
+    expect(result.items.map((item) => [item.externalId, item.parentSourceId]).sort()).toEqual([
+      ["20", undefined],
+      ["21", sourceId(20)],
+    ]);
+
+    // Its project's rules off: the created item follows the usual rules.
+    serveFixture(fixture);
+    const off = await plugin.syncConnection!(connection(), [], {
+      specTrees: { ...FEATURES, projects: { [PROJECT]: [] }, created: [sourceId(20)] },
+    } as never);
+    expect(off.items).toEqual([]);
+  });
+
   it("brings the tree of a spec the user created, found by a WIQL search narrowed to the spec rules", async () => {
     const { requests } = serveFixture(
       fixtureWith(

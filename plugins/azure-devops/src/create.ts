@@ -1,0 +1,233 @@
+import {
+  buildSourceUrl,
+  parseAzureWorkItemId,
+  requestAzureDevOps,
+  sendAzureDevOps,
+  TOKEN_REJECTED,
+  type AzureDevOpsConnectionInput,
+  type AzureWorkItem,
+} from "./azure-devops.ts";
+import { toAzureMarkdown } from "./comments.ts";
+import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
+import { organizationRootUrl } from "./pull-request-config.ts";
+import { requireTagName } from "./settle.ts";
+
+/*
+ * Creates a work item for an agent (les-cabochons/ajour#1092). A child goes
+ * in its parent's project, area path and iteration, read from the parent
+ * first; a spec or another item at the top goes in the project's root area
+ * and root iteration, which is no iteration. `area` and `iteration` replace
+ * either. One request creates the item with all its fields and its parent
+ * link, so Azure DevOps makes all of it or none of it: a refused link
+ * refuses the create.
+ *
+ * A failed create says whether Azure DevOps may have made the item. A plain
+ * error means it surely didn't: a read before the create failed, the broker
+ * didn't send it, or Azure DevOps refused it (4xx), such as for a required
+ * field Ajour doesn't set, which the message names. An error with
+ * `mayHaveStarted` means nothing confirmed it either way (a lost connection,
+ * a timeout, a 5xx, an answer that doesn't name the new item), so Ajour has
+ * the agent look before creating it again.
+ */
+
+/** The link type that makes the new item the parent's child. */
+const PARENT_LINK = "System.LinkTypes.Hierarchy-Reverse";
+const MISSING_MAX = 500;
+
+/** A create Azure DevOps may have made, though nothing confirmed it. */
+export class UnconfirmedCreateError extends Error {
+  readonly mayHaveStarted = true;
+}
+
+const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : "Unknown error");
+
+const sameName = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+
+/**
+ * A classification path in the project, as Azure DevOps names it: the
+ * project's root followed by its nodes, split by backslashes. `path` may
+ * start with the project or not, and may use slashes, which a node's name
+ * can't hold.
+ */
+export function pathInProject(project: string, path: string) {
+  const nodes = path
+    .split(/[\\/]+/)
+    .map((node) => node.trim())
+    .filter(Boolean);
+  if (nodes.length > 0 && sameName(nodes[0]!, project)) nodes.shift();
+  return [project, ...nodes].join("\\");
+}
+
+/** Tags once each, without case, as System.Tags holds them. */
+function tagsOf(labels: readonly string[]) {
+  const tags: string[] = [];
+  for (const label of labels) {
+    const name = requireTagName(label.trim());
+    if (name && !tags.some((tag) => sameName(tag, name))) tags.push(name);
+  }
+  return tags.join("; ");
+}
+
+/** The parent a child is created under: its project, area, iteration and link address. */
+async function readParent(config: AzureDevOpsConnectionInput, sourceId: string) {
+  const id = parseAzureWorkItemId(sourceId, config.organizationUrl);
+  if (id === null) throw new Error(`"${sourceId}" is not a work item on this Azure DevOps connection.`);
+  let parent: AzureWorkItem & { url?: unknown };
+  try {
+    parent = await requestAzureDevOps<AzureWorkItem & { url?: unknown }>(config, `/_apis/wit/workitems/${id}`, {
+      query: { fields: "System.TeamProject,System.AreaPath,System.IterationPath", "api-version": "7.1" },
+    });
+  } catch (error) {
+    throw new Error(`Azure DevOps couldn't read the parent #${id}, so it created nothing. ${errorText(error)}`);
+  }
+  const field = (name: string) => {
+    const value = parent?.fields?.[name];
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  };
+  const project = field("System.TeamProject");
+  const area = field("System.AreaPath");
+  const iteration = field("System.IterationPath");
+  if (!project || !area || !iteration) {
+    throw new Error(`Azure DevOps didn't name the parent #${id}'s project, area and iteration, so Ajour created nothing.`);
+  }
+  const url =
+    typeof parent.url === "string" && parent.url
+      ? parent.url
+      : `${organizationRootUrl(config.organizationUrl)}/_apis/wit/workItems/${id}`;
+  return { id, project, area, iteration, url };
+}
+
+/** The required fields a refused create names, by reference name, from Azure DevOps's rule errors. */
+function requiredFieldsOf(payload: unknown) {
+  const properties = (payload as { customProperties?: Record<string, unknown> } | null)?.customProperties;
+  const nested = properties?.RuleValidationErrors;
+  const errors = [properties, ...(Array.isArray(nested) ? nested : [])] as (Record<string, unknown> | null | undefined)[];
+  const fields: string[] = [];
+  for (const error of errors) {
+    const flags = error?.FieldStatusFlags ?? error?.fieldStatusFlags;
+    const name = error?.ReferenceName ?? error?.fieldReferenceName;
+    if (typeof flags !== "string" || !/\brequired\b/i.test(flags) || typeof name !== "string") continue;
+    if (!fields.includes(name)) fields.push(name);
+  }
+  return fields;
+}
+
+/** Why Azure DevOps refused the create, from its answer: the required fields first, then its own message. */
+async function refusalOf(response: Awaited<ReturnType<typeof sendAzureDevOps>>, type: string, project: string) {
+  const payload = (await response.json().catch(() => null)) as { message?: unknown } | null;
+  const message = typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : undefined;
+  const required = requiredFieldsOf(payload);
+  if (required.length > 0) {
+    return new Error(
+      `Azure DevOps requires ${required.join(", ")} on a new ${type} in ${project}, which Ajour doesn't set.${message ? ` ${message}` : ""}`,
+    );
+  }
+  return new Error(`Azure DevOps refused to create the ${type} in ${project} (${response.status}): ${message ?? "Request failed"}`);
+}
+
+/** Whether the broker didn't send the request at all: refused by the manifest or access, or past a limit. */
+function notSent(error: unknown) {
+  const code = ((error as { cause?: unknown })?.cause as { code?: unknown } | undefined)?.code;
+  return code === "refused" || code === "limit";
+}
+
+/** Whether the work item answers the parent link to `parentId`. */
+function linksParent(item: AzureWorkItem, parentId: number) {
+  return (item.relations ?? []).some((relation) => {
+    if (relation?.rel !== PARENT_LINK || typeof relation.url !== "string") return false;
+    const match = /\/workItems\/(\d+)(?:$|[/?#])/i.exec(relation.url);
+    return match !== null && Number(match[1]) === parentId;
+  });
+}
+
+const clamp = (text: string) => (text.length <= MISSING_MAX ? text : `${text.slice(0, MISSING_MAX - 3).trimEnd()}...`);
+
+export async function createAzureWorkItem(
+  config: AzureDevOpsConnectionInput,
+  request: BacklogCreateItemRequest,
+): Promise<BacklogCreateItemResult> {
+  const type = request.itemType?.trim();
+  if (!type) throw new Error("Azure DevOps needs a work item type to create an item, such as Feature.");
+  const parent = request.parentSourceId ? await readParent(config, request.parentSourceId) : undefined;
+  // A child takes its parent's project, whatever Ajour last read of it.
+  const project = parent?.project ?? request.sourceProject.trim();
+  const area = request.area ? pathInProject(project, request.area) : (parent?.area ?? project);
+  const iteration = request.iteration ? pathInProject(project, request.iteration) : (parent?.iteration ?? project);
+  const tags = tagsOf(request.labels ?? []);
+
+  const field = (name: string, value: string) => ({ op: "add", path: `/fields/${name}`, value });
+  const operations = [
+    field("System.Title", request.title),
+    field("System.AreaPath", area),
+    field("System.IterationPath", iteration),
+    ...(request.description
+      ? [
+          field("System.Description", toAzureMarkdown(request.description)),
+          { op: "add", path: "/multilineFieldsFormat/System.Description", value: "Markdown" },
+        ]
+      : []),
+    ...(tags ? [field("System.Tags", tags)] : []),
+    ...(request.assignee ? [field("System.AssignedTo", request.assignee)] : []),
+    ...(request.state ? [field("System.State", request.state)] : []),
+    ...(parent ? [{ op: "add", path: "/relations/-", value: { rel: PARENT_LINK, url: parent.url } }] : []),
+  ];
+
+  let response: Awaited<ReturnType<typeof sendAzureDevOps>>;
+  try {
+    response = await sendAzureDevOps(
+      config,
+      `/${encodeURIComponent(project)}/_apis/wit/workitems/$${encodeURIComponent(type)}`,
+      {
+        method: "POST",
+        query: { $expand: "relations", "api-version": "7.1" },
+        contentType: "application/json-patch+json",
+        body: JSON.stringify(operations),
+      },
+    );
+  } catch (error) {
+    if (notSent(error)) throw new Error(`Ajour didn't send the create to Azure DevOps. ${errorText(error)}`);
+    throw new UnconfirmedCreateError(
+      `Azure DevOps didn't answer the create, so it may have created the ${type}. ${errorText(error)}`,
+    );
+  }
+  // A 203 sign-in page or a redirect to sign in: the token was turned away before the create.
+  if (response.status === 203 || (response.status >= 300 && response.status < 400)) {
+    throw new Error(TOKEN_REJECTED);
+  }
+  if (response.status >= 500 || response.status === 408) {
+    throw new UnconfirmedCreateError(
+      `Azure DevOps answered the create with ${response.status}, so it may have created the ${type}.`,
+    );
+  }
+  if (!response.ok) throw await refusalOf(response, type, project);
+
+  let created: AzureWorkItem | null;
+  try {
+    created = JSON.parse(await response.text()) as AzureWorkItem | null;
+  } catch {
+    created = null;
+  }
+  if (!created || typeof created !== "object" || !Number.isSafeInteger(created.id) || created.id <= 0) {
+    throw new UnconfirmedCreateError(`Azure DevOps's answer doesn't name the new ${type}, so it may have created it.`);
+  }
+  const answeredProject = created.fields?.["System.TeamProject"];
+  const address = buildSourceUrl(config, {
+    ...created,
+    fields: { ...created.fields, "System.TeamProject": typeof answeredProject === "string" ? answeredProject : project },
+  });
+
+  const missing: string[] = [];
+  if (parent && !linksParent(created, parent.id)) {
+    missing.push(
+      clamp(
+        `It may not be a child of #${parent.id}: Azure DevOps's answer doesn't show the parent link. Check #${created.id} in Azure DevOps.`,
+      ),
+    );
+  }
+  return {
+    sourceId: address,
+    externalId: String(created.id),
+    url: address,
+    ...(missing.length > 0 ? { missing } : {}),
+  };
+}

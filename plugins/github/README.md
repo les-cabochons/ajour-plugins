@@ -355,7 +355,8 @@ its repository's rules are on. So a spec an agent just created stays in
 Backlog though it has no sub-issue yet, which a tree-top rule would need,
 and nobody has it. One GitHub forbids the token to read, as after an
 organization turns on SAML or an IP allow list, is left out like one it
-can't see.
+can't see. An issue read or asked for by name once in a sync isn't asked for
+again: not while walking up the parents, nor as a closed tracked issue.
 
 The plugin walks up the parents of your issues, then searches `author:@me`
 for your open issues: narrowed to the specs' labels when every rule is a
@@ -468,11 +469,11 @@ set to Read and write.
 A failed create says whether GitHub may have made the issue. A failed lookup,
 or GitHub answering the create with errors, means it didn't. When no answer
 confirmed the create, because the request failed on its way, the connection
-dropped, or GitHub answered with a 5xx, something unreadable, or an answer
-that doesn't name the new issue, the error
+dropped, or GitHub answered with a 5xx, something unreadable or not shaped
+like GitHub's answers, or an answer that doesn't name the new issue, the error
 carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
-before creating it again. A sub-issue link that wasn't confirmed is named as
-possibly missing.
+before creating it again. A sub-issue link that wasn't confirmed, such as
+one whose answer doesn't name the sub-issue, is named as possibly missing.
 
 ### Descriptions
 

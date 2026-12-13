@@ -103,6 +103,11 @@ export class PartialAnswer {
   ) {}
 }
 
+/** An HTTP 200 answer whose JSON body is `body` as it is, such as one an intermediary mangled. */
+export class RawAnswer {
+  constructor(readonly body: unknown) {}
+}
+
 /** A refusal of the GraphQL request itself, such as a 503 or a 403. */
 export class StatusAnswer {
   constructor(readonly status: number) {}
@@ -110,7 +115,8 @@ export class StatusAnswer {
 
 /**
  * GitHub's GraphQL endpoint answered by `handler`, which returns the `data`,
- * an Error for GraphQL `errors`, or a `PartialAnswer`. REST answers `rest`
+ * an Error for GraphQL `errors`, a `PartialAnswer`, a `StatusAnswer` or a
+ * `RawAnswer`. REST answers `rest`
  * when given, or `[]`.
  */
 export function stubGitHub(
@@ -126,6 +132,7 @@ export function stubGitHub(
     const data = handler(call);
     if (data instanceof PartialAnswer) return json({ data: data.data, errors: data.errors });
     if (data instanceof StatusAnswer) return json({ message: "Unavailable" }, data.status);
+    if (data instanceof RawAnswer) return json(data.body);
     return json(data instanceof Error ? { errors: [{ message: data.message }] } : { data });
   }, options);
   return { calls, ...installed };

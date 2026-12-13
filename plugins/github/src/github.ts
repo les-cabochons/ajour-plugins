@@ -243,12 +243,15 @@ export class GitHubClient {
       throw new Failure(`GitHub request failed with status ${response.status}.`);
     }
 
-    let payload: GraphQLResponse<T>;
+    let payload: unknown;
     try {
-      payload = (await response.json()) as GraphQLResponse<T>;
+      payload = await response.json();
     } catch (error) {
       throw new Unconfirmed("GitHub's answer couldn't be read.", { cause: error });
     }
+    // An answer that isn't GitHub's envelope, such as one an intermediary
+    // answered for it, says nothing about what GitHub did.
+    if (!isEnvelope<T>(payload)) throw new Unconfirmed("GitHub's answer isn't one GitHub gives.");
     const data = payload.data;
     const errors = (payload.errors ?? []).filter((error) => !(data && allow(error, data)));
     if (errors.length) {
@@ -260,6 +263,23 @@ export class GitHubClient {
     }
     return data;
   }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Whether a GraphQL answer has GitHub's shape: an object whose `data` is an
+ * object or null, and whose `errors`, when present, list objects with a message.
+ */
+function isEnvelope<T>(payload: unknown): payload is GraphQLResponse<T> {
+  if (!isObject(payload)) return false;
+  const { data, errors } = payload;
+  if (data !== undefined && data !== null && !isObject(data)) return false;
+  return (
+    errors === undefined ||
+    (Array.isArray(errors) && errors.every((error) => isObject(error) && typeof error.message === "string"))
+  );
 }
 
 /** Throws for a refusal, with GitHub's status and message. */

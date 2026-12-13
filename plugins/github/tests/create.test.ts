@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { createIssue } from "../src/create.ts";
 import { createItem } from "../src/plugin.ts";
-import { PartialAnswer, StatusAnswer, pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
+import { PartialAnswer, RawAnswer, StatusAnswer, pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
 
 const config = buildGitHubConfig(pluginConnection({ exclude: "acme/legacy" }));
 
@@ -27,7 +27,7 @@ const created = (number: number) => ({
  * bug, its issue types Feature and Bug, the user octocat and the issue
  * acme/api#1. `addSubIssue` answers `link`.
  */
-function stubRepository({ link = () => ({ addSubIssue: { clientMutationId: null } }) }: { link?: () => unknown } = {}) {
+function stubRepository({ link = () => ({ addSubIssue: { subIssue: { id: "I_12" } } }) }: { link?: () => unknown } = {}) {
   const labels: Record<string, string> = { "ready-for-agent": "LA_ready", bug: "LA_bug" };
   return stubGitHub((call: GraphQLCall) => {
     if (call.query.includes("createIssue")) return created(12);
@@ -180,6 +180,28 @@ describe("createIssue (ajour#1091)", () => {
   });
 
   it.each([
+    ["no payload", () => ({ addSubIssue: null })],
+    ["a payload without the sub-issue", () => ({ addSubIssue: { subIssue: null } })],
+    ["a JSON null", () => new RawAnswer(null)],
+  ])("names the link as possibly missing when GitHub answers it with %s", async (_, link) => {
+    const { calls } = stubRepository({ link });
+
+    await expect(
+      createIssue(config, {
+        sourceProject: "acme/api",
+        title: "Render the PDF",
+        parentSourceId: "https://github.com/acme/api/issues/1",
+      }),
+    ).resolves.toEqual({
+      sourceId: "https://github.com/acme/api/issues/12",
+      externalId: "acme/api#12",
+      url: "https://github.com/acme/api/issues/12",
+      missing: [expect.stringMatching(/^It may not be a sub-issue of acme\/api#1: GitHub didn't confirm the link\./)],
+    });
+    expect(calls[2]!.query).toContain("subIssue { id }");
+  });
+
+  it.each([
     [{ labels: ["needs-design"] }, 'acme/api has no label "needs-design". Create it in GitHub, then try again.'],
     [{ itemType: "Epic" }, 'acme/api has no issue type "Epic". Name one of: Feature, Bug.'],
     [{ assignee: "ghost" }, 'GitHub has no user "ghost".'],
@@ -250,6 +272,11 @@ describe("createIssue (ajour#1091)", () => {
     ["an answer without createIssue", () => ({})],
     ["an answer whose createIssue has no issue", () => ({ createIssue: { issue: null } })],
     ["an answer whose issue has no URL", () => ({ createIssue: { issue: { id: "I_12", number: 12 } } })],
+    // An intermediary answered 200 with something that isn't GitHub's envelope.
+    ["a JSON null", () => new RawAnswer(null)],
+    ["a JSON string", () => new RawAnswer("OK")],
+    ["an envelope whose errors aren't a list", () => new RawAnswer({ data: null, errors: "Bad gateway" })],
+    ["an envelope whose data isn't an object", () => new RawAnswer({ data: "created" })],
   ])("says GitHub may have created the issue after %s to the create", async (_, failCreate) => {
     stubGitHub((call) => (call.query.includes("createIssue") ? failCreate() : { repository: { id: "R_api" } }));
 

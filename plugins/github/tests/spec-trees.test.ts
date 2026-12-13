@@ -353,6 +353,40 @@ describe("spec trees in a full sync", () => {
     expect(sourceIds(result.items)).toEqual([90]);
   });
 
+  it("reads a created issue GitHub forbids only once, though Ajour tracks it and it is an assigned issue's parent (ajour#1091)", async () => {
+    // SAML turned on after Ajour imported locked/api#5: every read of it is forbidden.
+    const calls = gitHubWith(
+      [
+        { number: 5, repository: "locked/api" },
+        { number: 96, assignee: "me", parent: 5 },
+      ],
+      {
+        answer: (call, answered) => {
+          const aliases = Object.keys(call.variables).filter((key) => /^o\d+$/.test(key) && call.variables[key] === "locked");
+          if (aliases.length === 0) return undefined;
+          const data = answered() as Record<string, unknown>;
+          return new PartialAnswer(
+            { ...data, ...Object.fromEntries(aliases.map((key) => [key.replace("o", "i"), null])) },
+            aliases.map((key) => ({
+              type: "FORBIDDEN",
+              path: [key.replace("o", "i")],
+              message: "Resource protected by organization SAML enforcement.",
+            })),
+          );
+        },
+      },
+    );
+    const tracked = [{ localWorkItemId: "local-5", sourceId: "https://github.com/locked/api/issues/5" }];
+
+    const result = await syncIssues(config, connection, tracked, {
+      specTrees: { rules: [{ treeTop: true }], created: ["https://github.com/locked/api/issues/5"] },
+    });
+
+    expect(sourceIds(result.items)).toEqual([96]);
+    const lockedReads = calls.filter((call) => Object.values(call.variables).includes("locked"));
+    expect(lockedReads).toHaveLength(1);
+  });
+
   it("reads each created issue once: an assigned one from the search, a closed tracked one only by name (ajour#1091)", async () => {
     const calls = gitHubWith([
       { number: 90, assignee: "me", labels: ["ready-for-agent"] },

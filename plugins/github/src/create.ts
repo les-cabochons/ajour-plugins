@@ -65,7 +65,7 @@ const CREATE_MUTATION = `mutation($input: CreateIssueInput!) {
 }`;
 
 const ADD_SUB_ISSUE_MUTATION = `mutation($issueId: ID!, $subIssueId: ID!) {
-  addSubIssue(input: { issueId: $issueId, subIssueId: $subIssueId }) { clientMutationId }
+  addSubIssue(input: { issueId: $issueId, subIssueId: $subIssueId }) { subIssue { id } }
 }`;
 
 interface CreatedIssue {
@@ -191,7 +191,14 @@ export async function createIssue(
   const missing: string[] = [];
   if (parentRef && parentId) {
     try {
-      await client.mutation(ADD_SUB_ISSUE_MUTATION, { issueId: parentId, subIssueId: issue.id });
+      const linked = await client.mutation<{ addSubIssue?: { subIssue?: { id?: unknown } | null } | null }>(
+        ADD_SUB_ISSUE_MUTATION,
+        { issueId: parentId, subIssueId: issue.id },
+      );
+      // An answer without errors that doesn't name the sub-issue confirms nothing.
+      if (typeof linked.addSubIssue?.subIssue?.id !== "string") {
+        throw new UnconfirmedWriteError("GitHub's answer doesn't name the sub-issue.");
+      }
     } catch (error) {
       const parent = `${parentRef.repository}#${parentRef.number}`;
       const reason =

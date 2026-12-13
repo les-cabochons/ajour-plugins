@@ -489,13 +489,18 @@ linked after the sub-issue link, one `addBlockedBy` each, as a settle links
 them. A link GitHub refuses, or doesn't confirm, keeps the issue and is
 named in `missing`.
 
-A failed create says whether GitHub may have made the issue. A failed lookup,
-or GitHub answering the create with errors, means it didn't. When no answer
-confirmed the create, because the request failed on its way, the connection
-dropped, or GitHub answered with a 5xx, something unreadable or not shaped
-like GitHub's answers, or an answer that doesn't name the new issue, the error
-carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
-before creating it again. A sub-issue link that wasn't confirmed, such as
+A failed create says whether GitHub may have made the issue, by the same
+rule as Azure DevOps' create. It surely didn't when the plugin refused the
+create before asking GitHub, when a lookup failed before the create was sent,
+or when GitHub refused the create itself: a 4xx other than 408 with GitHub's
+own JSON error, or GraphQL errors with no data. Anything else may follow a
+create GitHub made, so the error carries `mayHaveStarted`, and Ajour tells
+the agent to look for the issue before creating it again: any error from
+Ajour's broker, a redirect, a 408 or a 5xx, a 4xx without GitHub's JSON
+error (such as a proxy's page or an empty 401), something unreadable or not
+shaped like GitHub's answers, errors beside an answer, or an answer that
+doesn't name the new issue. Every other write (settles, links, comments)
+follows the same rule. A sub-issue link that wasn't confirmed, such as
 one whose answer doesn't name the new issue as the sub-issue, is named as
 possibly missing. With a parent, the answer's `parentLinked` says whether the
 sub-issue link was confirmed, apart from any blocking link in `missing`.

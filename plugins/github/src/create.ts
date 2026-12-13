@@ -16,10 +16,14 @@ import { parseIssueUrl, requireIssueRef } from "./issues.ts";
  * same way, as a settle links them. Every call is a
  * GraphQL mutation or query, on the endpoint the plugin already uses.
  *
- * A failed create says whether GitHub may have made the issue: a plain
- * error means it surely didn't (a lookup failed, or GitHub answered the
- * create with errors), and one with `mayHaveStarted` means no answer
- * confirmed it either way, so Ajour has the agent look before creating again.
+ * A failed create says whether GitHub may have made the issue, by the rule
+ * `GitHubClient.mutation` writes down, as Azure DevOps' create has it
+ * (ajour#1092). A plain error means it surely didn't: a refusal before the
+ * broker is called, a lookup that failed before the create was sent, or
+ * GitHub refusing the create itself, with a 4xx other than 408 and its own
+ * JSON error, or GraphQL errors and no data. Anything else has
+ * `mayHaveStarted`, since no answer confirmed it either way, so Ajour has
+ * the agent look before creating again.
  */
 
 const OPEN = "Open";

@@ -432,6 +432,29 @@ whose close is past the events read names no previous state. The creation
 comes last, once every earlier event fits. Ajour reads it when the peek opens
 and never stores it. It needs only read access to issues.
 
+### Creating issues, for agents
+
+The manifest declares `createItem`, so an agent can create an issue through
+Ajour's MCP server, with `create_spec` or `create_work_item` (ajour#1091).
+Ajour asks for it only while the connection's **Create work items** access
+choice is on, and the plugin checks the choice again: Ajour's broker can't
+tell a GraphQL mutation from a query, so the endpoint alone can't hold it
+back. Ajour gives the repository, the title and body, the labels and issue
+type its process profile creates the issue with (Matt Pocock skills labels
+it `ready-for-agent`; Wayfinder labels a map `wayfinder:map` and a ticket
+`wayfinder:task`), the assignee for a With change, and the parent issue.
+
+One query looks up the repository, its labels by name, its issue types, the
+assignee and the parent first: anything GitHub doesn't have, or a repository
+outside the connection's **Include** and **Exclude**, refuses the create with
+nothing created. `createIssue` then sets the title, body, labels, assignee and
+type at once. Linking the parent with `addSubIssue` is a second mutation:
+when GitHub refuses it, the issue stays, and the result names the link as
+missing, so the agent doesn't create the issue again. GitHub creates issues
+open. The plugin never deletes an issue. A new spec stays in Ajour's backlog
+after the next full sync because you authored it (see Spec trees). It needs
+the Issues permission set to Read and write.
+
 ### Descriptions
 
 The plugin declares `connector.description` with `write` and a `maxLength` of
@@ -524,8 +547,8 @@ connection's **Process** section, in order, with overrides per repository.
 
 Both count Open as not started, Closed as done and Closed as not planned as
 dropped. With either on, a full sync brings each spec's whole tree (see Spec
-trees). The writes these profiles describe arrive in later plugin versions;
-until then the profiles only shape what Ajour shows.
+trees). Each profile's `createAs` gives the labels an agent's new spec and
+item get (see Creating issues, for agents).
 
 ## Requirements
 

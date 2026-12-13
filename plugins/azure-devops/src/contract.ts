@@ -88,6 +88,12 @@ export interface ConnectorImportCandidateInput {
   assignee?: BacklogPerson;
   /** The item's `System.Tags`, with `connector.labels`. At most 100; tags have no color. */
   labels?: { name: string; color?: string }[];
+  /**
+   * With `connector.blockers`: the source ids of its predecessors
+   * (`System.LinkTypes.Dependency-Reverse`), at most 100, `[]` for none.
+   * Left out when the sync didn't read them.
+   */
+  blockedBy?: string[];
   priority?: ConnectorPriorityLevel;
   originalEstimateHours?: number;
   remainingEstimateHours?: number;

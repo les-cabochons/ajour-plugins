@@ -24,6 +24,10 @@ interface FakeIssue {
   labels?: string[];
   type?: string;
   parent?: number;
+  /** The issues that block it, in GitHub's order (les-cabochons/ajour#1080). */
+  blockedBy?: number[];
+  /** How many of its blockers the token can't see are closed. */
+  hiddenClosed?: number;
 }
 
 /** GitHub refuses a GraphQL query that could ask for more nodes than this. */
@@ -68,6 +72,34 @@ function gitHubWith(
     if (issue.parent !== undefined) children.set(issue.parent, [...(children.get(issue.parent) ?? []), issue]);
   }
   const childrenOf = (issue: FakeIssue) => children.get(issue.number) ?? [];
+  /** The `blockedBy(first:)` of the query being answered, or undefined when it asks for none. */
+  let blockersAsked: number | undefined;
+  /** Whether the query being answered asks for `issueDependenciesSummary`. */
+  let summaryAsked = false;
+  const blockers = (issue: FakeIssue) => {
+    // A blocker the fake doesn't hold is one the token can't see: GitHub
+    // counts it but leaves it out of the nodes.
+    const all = (issue.blockedBy ?? []).map((number) => byNumber.get(number));
+    return {
+      totalCount: all.length,
+      nodes: all.slice(0, blockersAsked).flatMap((blocker) => (blocker ? [blocker] : [])).map((blocker) => ({
+        number: blocker.number,
+        url: urlOf(blocker),
+        title: `Issue ${blocker.number}`,
+        state: blocker.state ?? "OPEN",
+        stateReason: blocker.state === "CLOSED" ? "COMPLETED" : null,
+        repository: { nameWithOwner: blocker.repository ?? "acme/api" },
+        issueType: blocker.type ? { name: blocker.type } : null,
+      })),
+    };
+  };
+  /** GitHub's count of the open blockers, the ones the token can't see included. */
+  const openBlockers = (issue: FakeIssue) => {
+    const all = (issue.blockedBy ?? []).map((number) => byNumber.get(number));
+    const openSeen = all.filter((blocker) => blocker && (blocker.state ?? "OPEN") === "OPEN").length;
+    const hidden = all.filter((blocker) => !blocker).length;
+    return openSeen + hidden - (issue.hiddenClosed ?? 0);
+  };
   const related = (issue: FakeIssue) => ({
     number: issue.number,
     url: urlOf(issue),
@@ -86,11 +118,16 @@ function gitHubWith(
     labels: { nodes: (issue.labels ?? []).map((name) => ({ name, color: "ededed" })) },
     parent: issue.parent ? related(byNumber.get(issue.parent)!) : null,
     subIssuesSummary: { total: childrenOf(issue).length },
+    ...(blockersAsked !== undefined ? { blockedBy: blockers(issue) } : {}),
+    ...(summaryAsked ? { issueDependenciesSummary: { blockedBy: openBlockers(issue) } } : {}),
   });
   const search = (found: FakeIssue[]) => ({
     search: { issueCount: found.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: found.map(full) },
   });
   const respond = (call: GraphQLCall) => {
+    const asked = /blockedBy\(first:\s*(\d+)\)/.exec(call.query)?.[1];
+    blockersAsked = asked === undefined ? undefined : Number(asked);
+    summaryAsked = call.query.includes("issueDependenciesSummary");
     const nodes = nodesAskedFor(call);
     if (nodes > MAX_NODES) {
       return new PartialAnswer(null, [
@@ -124,6 +161,13 @@ function gitHubWith(
         );
       }
       throw new Error(`Unexpected search: ${q}`);
+    }
+    if (call.query.includes("nodes(ids") && !call.query.includes("subIssues(")) {
+      // The rest of the blockers of issues with more than the first page.
+      const ids = call.variables.ids as string[];
+      return {
+        nodes: ids.map((id) => ({ id, blockedBy: blockers(byNumber.get(Number(id.slice(2)))!) })),
+      };
     }
     if (call.query.includes("subIssues(")) {
       const ids = call.variables.ids as string[];
@@ -643,5 +687,135 @@ describe("a sync of named issues, as a refresh or an upload of one item asks", (
     await expect(
       syncIssues(config, connection, [], { sourceIds: ["https://github.com/acme/api/issues/9"] }),
     ).rejects.toThrow(/status 502/);
+  });
+});
+
+describe("blocking links in a full sync (les-cabochons/ajour#1080)", () => {
+  const specTrees = { rules: [{ treeTop: true as const }] };
+
+  it("sends each issue's blockers by URL, [] for none, with the blockers outside the sync as context", async () => {
+    gitHubWith([
+      { number: 1, assignee: "me" },
+      { number: 2, parent: 1, blockedBy: [3, 50] },
+      { number: 3, parent: 1 },
+      { number: 4, parent: 1, blockedBy: [51] },
+      { number: 50, assignee: "maya" },
+      { number: 51, state: "CLOSED" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    expect(result.items.map((item) => [Number(item.externalId.split("#")[1]), item.blockedBy])).toEqual([
+      [1, []],
+      [2, ["https://github.com/acme/api/issues/3", "https://github.com/acme/api/issues/50"]],
+      [3, []],
+      [4, ["https://github.com/acme/api/issues/51"]],
+    ]);
+    expect(result.contextItems.map((item) => [Number(item.externalId.split("#")[1]), item.stateDone])).toEqual([
+      [50, false],
+      [51, true],
+    ]);
+  });
+
+  it("reads the rest of an issue's blockers past the first page, in one batch", async () => {
+    const many = Array.from({ length: 25 }, (_, index) => 100 + index);
+    const calls = gitHubWith([
+      { number: 1, assignee: "me" },
+      { number: 2, parent: 1, blockedBy: many },
+      ...many.map((number) => ({ number, state: "CLOSED" as const })),
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    const blocked = result.items.find((item) => item.externalId === "acme/api#2");
+    expect(blocked?.blockedBy).toEqual(many.map((number) => `https://github.com/acme/api/issues/${number}`));
+    const restReads = calls.filter((call) => call.query.includes("nodes(ids") && !call.query.includes("subIssues("));
+    expect(restReads.map((call) => call.variables.ids)).toEqual([["I_2"]]);
+  });
+
+  it("names each blocker the token can't see, so Ajour counts it as open", async () => {
+    gitHubWith([
+      { number: 1, assignee: "me" },
+      // 900 and 901 sit in a repository the token can't read.
+      { number: 2, parent: 1, blockedBy: [900, 3, 901] },
+      { number: 3, parent: 1, state: "CLOSED" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    const blocked = result.items.find((item) => item.externalId === "acme/api#2");
+    expect(blocked?.blockedBy).toEqual([
+      "https://github.com/acme/api/issues/3",
+      "https://github.com/acme/api/issues/2#hidden-blocker-1",
+      "https://github.com/acme/api/issues/2#hidden-blocker-2",
+    ]);
+  });
+
+  it("names only as many blockers the token can't see as GitHub counts open", async () => {
+    gitHubWith([
+      { number: 1, assignee: "me" },
+      // Of 900, 901 and 902, which the token can't read, one is closed.
+      { number: 2, parent: 1, blockedBy: [900, 3, 901, 902], hiddenClosed: 1 },
+      { number: 3, parent: 1 },
+      // All of this one's hidden blockers are closed: it waits on nothing hidden.
+      { number: 4, parent: 1, blockedBy: [903], hiddenClosed: 1 },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    const blockedBy = Object.fromEntries(result.items.map((item) => [item.externalId, item.blockedBy]));
+    expect(blockedBy["acme/api#2"]).toEqual([
+      "https://github.com/acme/api/issues/3",
+      "https://github.com/acme/api/issues/2#hidden-blocker-1",
+      "https://github.com/acme/api/issues/2#hidden-blocker-2",
+    ]);
+    expect(blockedBy["acme/api#4"]).toEqual([]);
+  });
+
+  it("names every hidden blocker on a server whose issues have no dependency counts", async () => {
+    const server = buildGitHubConfig(pluginConnection({}, { id: "connection-ghes-1080-summary" }));
+    gitHubWith(
+      [
+        { number: 1, assignee: "me" },
+        { number: 2, parent: 1, blockedBy: [900], hiddenClosed: 1 },
+      ],
+      {
+        answer: (call, answered) =>
+          call.query.includes("issueDependenciesSummary")
+            ? new PartialAnswer(null, [{ message: "Field 'issueDependenciesSummary' doesn't exist on type 'Issue'" }])
+            : answered(),
+      },
+    );
+
+    const result = await syncIssues(server, connection, [], { specTrees });
+
+    const blocked = result.items.find((item) => item.externalId === "acme/api#2");
+    expect(blocked?.blockedBy).toEqual(["https://github.com/acme/api/issues/2#hidden-blocker-1"]);
+  });
+
+  it("reads no blocking links while no profile is on, and leaves them out", async () => {
+    const calls = gitHubWith([
+      { number: 1, assignee: "me", blockedBy: [2] },
+      { number: 2 },
+    ]);
+
+    const result = await syncIssues(config, connection, []);
+
+    expect(result.items.map((item) => item.blockedBy)).toEqual([undefined]);
+    expect(calls.some((call) => call.query.includes("blockedBy"))).toBe(false);
+  });
+
+  it("syncs without blocking links on a GitHub Enterprise Server that has no issue dependencies", async () => {
+    const server = buildGitHubConfig(pluginConnection({}, { id: "connection-ghes-1080" }));
+    gitHubWith([{ number: 1, assignee: "me", blockedBy: [2] }, { number: 2 }], {
+      answer: (call, answered) =>
+        call.query.includes("blockedBy")
+          ? new PartialAnswer(null, [{ message: "Field 'blockedBy' doesn't exist on type 'Issue'" }])
+          : answered(),
+    });
+
+    const result = await syncIssues(server, connection, [], { specTrees });
+
+    expect(result.items.map((item) => [item.externalId, item.blockedBy])).toEqual([["acme/api#1", undefined]]);
   });
 });

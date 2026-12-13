@@ -30,6 +30,8 @@ export interface FixtureWorkItem {
   parent?: number;
   /** Items linked as Related, which are neither parent nor child. */
   related?: number[];
+  /** Its predecessors: the items that block it (Dependency links, ajour#1080). */
+  predecessors?: number[];
   markdown?: boolean;
 }
 
@@ -463,6 +465,17 @@ export function createAzureFixture(organizationUrl: string) {
                 rel: "System.LinkTypes.Related",
                 url: `${organizationUrl}/_apis/wit/workItems/${id}`,
               })),
+              // A Dependency link shows at both ends: Reverse to a predecessor, Forward to a successor.
+              ...(item.predecessors ?? []).map((id) => ({
+                rel: "System.LinkTypes.Dependency-Reverse",
+                url: `${organizationUrl}/_apis/wit/workItems/${id}`,
+              })),
+              ...[...items.values()]
+                .filter((other) => other.predecessors?.includes(item.id))
+                .map((other) => ({
+                  rel: "System.LinkTypes.Dependency-Forward",
+                  url: `${organizationUrl}/_apis/wit/workItems/${other.id}`,
+                })),
             ],
           }
         : {}),

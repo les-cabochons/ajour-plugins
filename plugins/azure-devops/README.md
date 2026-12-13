@@ -352,6 +352,25 @@ and a check never removes one. Nor does a sync of source ids, such as a
 refresh or an upload of one item: it reads just those work items, whoever
 has them, as it always has.
 
+## Blocking links
+
+The manifest declares `blockers` (les-cabochons/ajour#1080). While a process
+profile is on, which is when Ajour sends spec rules, each open work item a
+full sync or a refresh returns comes with `blockedBy`: the source ids of its
+predecessors, the far ends of its Dependency links
+(`System.LinkTypes.Dependency-Reverse`), `[]` for none. Ajour turns them into
+a spec's blocking order, Start / Then / Last. The links come with the work
+items the sync already reads, and each item sends its first 100, as many as
+Ajour keeps. A predecessor the sync doesn't return is read 200 at a time,
+one batch after another, fields only, and sent as a context item, so Ajour
+knows whether it is done. Those reads count with the sync's others against
+its 10,000 work items read. One past that, or one the token can't read, is
+still named, by its address, with no context item: Ajour counts it as open.
+
+A changed-since check reads no blocking links, and leaves `blockedBy` out:
+Ajour keeps the links it has until the next full sync. With no profile on,
+the plugin reads none. Reading links needs only Work Items (Read).
+
 ## Activity
 
 The manifest declares `activity`, so Ajour's backlog peek lists a work item's

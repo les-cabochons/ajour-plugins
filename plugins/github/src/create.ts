@@ -195,7 +195,9 @@ export async function createIssue(
   }
 
   const missing: string[] = [];
+  let parentLinked: boolean | undefined;
   if (parentRef && parentId) {
+    parentLinked = false;
     try {
       const linked = await client.mutation<{ addSubIssue?: { subIssue?: { id?: unknown } | null } | null }>(
         ADD_SUB_ISSUE_MUTATION,
@@ -206,6 +208,7 @@ export async function createIssue(
       if (linked.addSubIssue?.subIssue?.id !== issue.id) {
         throw new UnconfirmedWriteError("GitHub's answer doesn't name the new issue as the sub-issue.");
       }
+      parentLinked = true;
     } catch (error) {
       const parent = `${parentRef.repository}#${parentRef.number}`;
       const reason =
@@ -221,5 +224,8 @@ export async function createIssue(
     externalId: `${issue.repository.nameWithOwner}#${issue.number}`,
     url: issue.url,
     ...(missing.length ? { missing } : {}),
+    // Apart from the blocking links' steps in `missing`, so Ajour keeps the
+    // issue as a tree top only when the sub-issue link is what failed.
+    ...(parentLinked !== undefined ? { parentLinked } : {}),
   };
 }

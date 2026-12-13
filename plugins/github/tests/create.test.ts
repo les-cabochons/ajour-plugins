@@ -135,6 +135,7 @@ describe("createIssue (ajour#1091)", () => {
       sourceId: "https://github.com/acme/api/issues/12",
       externalId: "acme/api#12",
       url: "https://github.com/acme/api/issues/12",
+      parentLinked: true,
     });
 
     expect(calls.map((call) => /createIssue|addSubIssue/.exec(call.query)?.[0] ?? "lookup")).toEqual([
@@ -174,7 +175,7 @@ describe("createIssue (ajour#1091)", () => {
         expect.stringMatching(
           /^It isn't a sub-issue of acme\/api#1: GitHub refused the link\. .*more than 100 sub-issues/,
         ),
-      ],
+      ],      parentLinked: false,
     });
     expect(calls).toHaveLength(3);
   });
@@ -198,6 +199,7 @@ describe("createIssue (ajour#1091)", () => {
       externalId: "acme/api#12",
       url: "https://github.com/acme/api/issues/12",
       missing: [expect.stringMatching(/^It may not be a sub-issue of acme\/api#1: GitHub didn't confirm the link\./)],
+      parentLinked: false,
     });
     expect(calls[2]!.query).toContain("subIssue { id }");
   });

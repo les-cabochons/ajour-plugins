@@ -493,7 +493,8 @@ like GitHub's answers, or an answer that doesn't name the new issue, the error
 carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
 before creating it again. A sub-issue link that wasn't confirmed, such as
 one whose answer doesn't name the new issue as the sub-issue, is named as
-possibly missing.
+possibly missing. With a parent, the answer's `parentLinked` says whether the
+sub-issue link was confirmed, apart from any blocking link in `missing`.
 
 ### Descriptions
 

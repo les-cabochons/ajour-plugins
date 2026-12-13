@@ -333,10 +333,12 @@ export function assertConnectorPluginManifest(manifest) {
     manifest.capabilities.connector?.itemTypes,
     "Connector manifest capabilities.connector.itemTypes",
   );
-  // Each work item's System.Tags, sent with every sync.
+  // Each work item's System.Tags, sent with every sync, and written with a
+  // settle when `write` is true (ajour#1082).
   const labels = manifest.capabilities.connector?.labels;
   if (labels !== undefined) {
     assertRecord(labels, "Connector manifest capabilities.connector.labels");
+    assertOptionalBoolean(labels.write, "Connector manifest capabilities.connector.labels.write");
   }
   // Changed since: the sync lists only the items changed after a time.
   const changedSince = manifest.capabilities.connector?.changedSince;

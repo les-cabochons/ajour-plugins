@@ -104,6 +104,8 @@ describe("syncIssues", () => {
         stateCategory: "Open",
         stateDone: false,
         assignedTo: "octocat",
+        assignee: { id: "octocat", displayName: "octocat" },
+        otherAssignees: [],
         labels: [],
         depth: 0,
         selectable: true,
@@ -144,7 +146,7 @@ describe("syncIssues", () => {
       { localWorkItemId: "w3", sourceId: "https://github.com/acme/api/issues/3" },
     ]);
 
-    expect(calls[0]?.query).toContain("labels(first: 20) { nodes { name color } }");
+    expect(calls[0]?.query).toContain("labels(first: 20) { nodes { id name color } }");
     expect(result.items.map((item) => [item.sourceId, item.labels])).toEqual([
       [
         "https://github.com/acme/api/issues/1",
@@ -535,5 +537,178 @@ describe("writeIssueSettle", () => {
       ["Closed", true],
       ["Closed as not planned", true],
     ]);
+  });
+});
+
+describe("label and assignee writes (ajour#1082)", () => {
+  const sourceId = "https://github.com/acme/api/issues/7";
+  const label = (id: string, name: string) => ({ id, name, color: "0e8a16" });
+  const person = (id: string, login: string) => ({ id, login, name: null });
+  const what = (call: { query: string }) =>
+    /addAssigneesToAssignable|removeAssigneesFromAssignable|addLabelsToLabelable|removeLabelsFromLabelable|label\(name:|user\(login:|updateIssue/
+      .exec(call.query)?.[0] ?? "read";
+
+  it("looks up only the labels to add, then adds and removes them in one mutation", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("mutation")) {
+        return { add: { clientMutationId: null }, remove: { clientMutationId: null } };
+      }
+      if (call.query.includes("label(name:")) return { repository: { l0: label("LA_agent", "ready-for-agent") } };
+      return { repository: { issue: issue(7, { labels: { nodes: [label("LA_human", "ready-for-human")] } }) } };
+    });
+
+    await expect(
+      writeIssueSettle(config, { sourceId, addLabels: ["ready-for-agent"], removeLabels: ["ready-for-human"] }),
+    ).resolves.toEqual({ state: "Open", stateCategory: "Open", stateDone: false });
+    expect(calls.map(what)).toEqual(["read", "label(name:", "addLabelsToLabelable"]);
+    expect(calls[1]?.variables).toEqual({ owner: "acme", name: "api", l0: "ready-for-agent" });
+    expect(calls[2]?.query).toContain("add: addLabelsToLabelable(input: { labelableId: $id, labelIds: $add })");
+    expect(calls[2]?.query).toContain("remove: removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $remove })");
+    expect(calls[2]?.variables).toEqual({ id: "I_7", add: ["LA_agent"], remove: ["LA_human"] });
+  });
+
+  it("sends nothing past the read when the issue's labels are already right", async () => {
+    const calls = stubGitHub(() => ({
+      repository: { issue: issue(7, { labels: { nodes: [label("LA_agent", "Ready-for-agent")] } }) },
+    }));
+    await writeIssueSettle(config, { sourceId, addLabels: ["ready-for-agent"], removeLabels: ["ready-for-human"] });
+    expect(calls.map(what)).toEqual(["read"]);
+  });
+
+  it("removes a label without looking it up, and refuses to add one the repository doesn't have", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("mutation")) return { remove: { clientMutationId: null } };
+      if (call.query.includes("label(name:")) return { repository: { l0: null } };
+      return { repository: { issue: issue(7, { labels: { nodes: [label("LA_info", "needs-info")] } }) } };
+    });
+    await writeIssueSettle(config, { sourceId, removeLabels: ["needs-info"] });
+    expect(calls.map(what)).toEqual(["read", "removeLabelsFromLabelable"]);
+    expect(calls[1]?.query).not.toContain("addLabelsToLabelable");
+    expect(calls[1]?.variables).toEqual({ id: "I_7", remove: ["LA_info"] });
+
+    await expect(writeIssueSettle(config, { sourceId, addLabels: ["ready-for-agent"] })).rejects.toThrow(
+      'acme/api has no label "ready-for-agent". Create it in GitHub, or turn off Hand back to the agent.',
+    );
+  });
+
+  it("writes nothing, not the title, the assignee or the state, when a label to add is missing", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("label(name:")) return { repository: { l0: null } };
+      if (call.query.includes("user(login:")) return { user: { id: "U_bot" } };
+      return { repository: { issue: issue(7) } };
+    });
+    await expect(
+      writeIssueSettle(config, {
+        sourceId,
+        title: "New title",
+        assignee: "build-bot",
+        addLabels: ["ready-for-agent"],
+        state: "Closed",
+      }),
+    ).rejects.toThrow('acme/api has no label "ready-for-agent".');
+    expect(calls.filter((call) => call.query.includes("mutation"))).toEqual([]);
+  });
+
+  it("replaces only the assignee Ajour shows, the user when they are one, and keeps the others", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("mutation")) {
+        return { remove: { clientMutationId: null }, add: { clientMutationId: null } };
+      }
+      if (call.query.includes("user(login:")) return { user: { id: "U_bot" } };
+      return {
+        viewer: { login: "alex" },
+        repository: { issue: issue(7, { assignees: { nodes: [person("U_bob", "bob"), person("U_alex", "alex")] } }) },
+      };
+    });
+
+    await writeIssueSettle(config, { sourceId, assignee: "build-bot" });
+    expect(calls[0]?.query).toContain("viewer { login }");
+    expect(calls.map(what)).toEqual(["read", "user(login:", "removeAssigneesFromAssignable"]);
+    expect(calls[1]?.variables).toEqual({ login: "build-bot" });
+    expect(calls[2]?.query).toContain(
+      "remove: removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $remove })",
+    );
+    expect(calls[2]?.query).toContain("add: addAssigneesToAssignable(input: { assignableId: $id, assigneeIds: $add })");
+    expect(calls[2]?.variables).toEqual({ id: "I_7", remove: ["U_alex"], add: ["U_bot"] });
+    expect(calls.some((call) => call.query.includes("updateIssue"))).toBe(false);
+
+    // Unassigned: the user goes, Bob stays.
+    calls.length = 0;
+    await writeIssueSettle(config, { sourceId, assignee: null });
+    expect(calls.map(what)).toEqual(["read", "removeAssigneesFromAssignable"]);
+    expect(calls[1]?.query).not.toContain("addAssigneesToAssignable");
+    expect(calls[1]?.variables).toEqual({ id: "I_7", remove: ["U_alex"] });
+  });
+
+  it("replaces the first assignee when the user isn't one, and only removes it when the new one is already assigned", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("mutation")) return { remove: { clientMutationId: null } };
+      return {
+        viewer: { login: "alex" },
+        repository: {
+          issue: issue(7, { assignees: { nodes: [person("U_bob", "bob"), person("U_bot", "build-bot")] } }),
+        },
+      };
+    });
+    await writeIssueSettle(config, { sourceId, assignee: "build-bot" });
+    expect(calls.map(what)).toEqual(["read", "removeAssigneesFromAssignable"]);
+    expect(calls[1]?.variables).toEqual({ id: "I_7", remove: ["U_bob"] });
+  });
+
+  it("writes no assignee the issue already shows, and refuses a login GitHub doesn't know", async () => {
+    const calls = stubGitHub((call) =>
+      call.query.includes("user(login:") ? { user: null } : { repository: { issue: issue(7) } },
+    );
+    await writeIssueSettle(config, { sourceId, assignee: "octocat" });
+    expect(calls).toHaveLength(1);
+
+    await expect(writeIssueSettle(config, { sourceId, assignee: "nobody-here" })).rejects.toThrow(
+      'GitHub has no user "nobody-here".',
+    );
+  });
+
+  it("sends every assignee, the user first when they are one of them, and null when no one has the issue", async () => {
+    const calls = stubGitHub(() => ({
+      ...searchResult([
+        issue(1, { assignees: { nodes: [{ login: "octocat", name: "Mona" }] } }),
+        issue(2, { assignees: { nodes: [] } }),
+        issue(3, {
+          assignees: { nodes: [{ login: "bob", name: "Bob" }, { login: "alex", name: "Alex" }, { login: "carol" }] },
+        }),
+      ]),
+      viewer: { login: "alex", name: "Alex" },
+    }));
+    const result = await syncIssues(config, connection, []);
+    expect(calls[0]?.query).toContain("assignees(first: 10)");
+    expect(result.items.map((item) => [item.assignee, item.otherAssignees, item.assignedTo])).toEqual([
+      [{ id: "octocat", displayName: "Mona" }, [], "Mona"],
+      [null, [], undefined],
+      [
+        { id: "alex", displayName: "Alex" },
+        [
+          { id: "bob", displayName: "Bob" },
+          { id: "carol", displayName: "carol" },
+        ],
+        "Alex",
+      ],
+    ]);
+  });
+
+  it("puts the user first on a sync of named issues too, from the read's viewer", async () => {
+    stubGitHub(() => ({
+      viewer: { login: "alex" },
+      i0: { issue: issue(3, { assignees: { nodes: [{ login: "bob" }, { login: "alex" }] } }) },
+    }));
+    const result = await syncIssues(config, connection, [], { sourceIds: ["https://github.com/acme/api/issues/3"] });
+    expect(result.items.map((item) => [item.assignee?.id, item.otherAssignees?.map((other) => other.id)])).toEqual([
+      ["alex", ["bob"]],
+    ]);
+  });
+
+  it("names the user as an assignee on a full sync, from the search", async () => {
+    stubGitHub(() => ({ ...searchResult([issue(1)]), viewer: { login: "octocat", name: null } }));
+    await expect(syncIssues(config, connection, [])).resolves.toMatchObject({
+      viewerAssignee: { id: "octocat", displayName: "octocat" },
+    });
   });
 });

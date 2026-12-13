@@ -209,7 +209,7 @@ items' included, are cut to Ajour's 240 characters. An Ajour without source item
 
 ## Settle support
 
-Its connector capability lists the item's work item type states and can write state, priority, assignee and title
+Its connector capability lists the item's work item type states and can write state, priority, assignee, title and tags
 in one update. Set the connection's priority field to enable priority writes.
 Writing requires work-item read and write permissions.
 
@@ -265,6 +265,19 @@ The manifest declares `labels`, so each sync sends a work item's
 The tags are split on `;` and trimmed, each kept once ignoring case, as Azure
 DevOps compares them, and capped at 100. Tags have no color. An untagged item
 sends an empty list. Reading tags needs only Work Items (Read).
+
+It also declares `labels.write` (les-cabochons/ajour#1082), so a settle can
+add and remove tags, as a process profile's hand-back does. `writeSettle`
+takes `addLabels` and `removeLabels`. It reads the item's `System.Tags` and
+revision, removes and adds the names ignoring case, keeps every other tag as
+it was, and puts new tags last. The update carries the state, priority,
+assignee and title too, and starts with a `test` of `/rev`, so it fails
+rather than overwrite tags someone changed after the read: the settle then
+fails with "The work item changed after Ajour read its tags. Settle again,
+or turn off Hand back to the agent." Removing the last
+tag writes an empty `System.Tags`. Tags already right write nothing. A name
+with a `;` fails the settle, since Azure DevOps would split it into two
+tags. Changing tags needs Work Items (Read & write), as settle does.
 
 ## Changed since
 

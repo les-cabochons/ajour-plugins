@@ -1,6 +1,7 @@
 import type {} from "@ajour/plugin-sdk/globals";
 import type { PluginConnection, PluginModule } from "@ajour/plugin-sdk";
 import { listIssueActivity } from "./activity.ts";
+import { searchIssueAssignees } from "./assignees.ts";
 import { listIssueComments, postIssueComment } from "./comments.ts";
 import { buildGitHubConfig } from "./config.ts";
 import type { BacklogItemActivityRequest, BacklogItemActivityResult } from "./contract.ts";
@@ -152,6 +153,10 @@ export const listSettleStates: NonNullable<PluginModule["listSettleStates"]> = a
 
 export const writeSettle: NonNullable<PluginModule["writeSettle"]> = async (connection, request) =>
   await writeIssueSettle(buildGitHubConfig(connection), request);
+
+/** The people who can be assigned in the issue's repository, by login (ajour#1082). */
+export const searchAssignees: NonNullable<PluginModule["searchAssignees"]> = async (connection, request) =>
+  await searchIssueAssignees(buildGitHubConfig(connection), request);
 
 /** The issue's current body, read when the user edits its description in Ajour. */
 export const readDescription: NonNullable<PluginModule["readDescription"]> = async (connection, request) =>

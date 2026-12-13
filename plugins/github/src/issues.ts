@@ -1,5 +1,6 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type {
+  ConnectorPerson,
   ConnectorContextItem,
   ConnectorImportCandidateInput,
   ConnectorPluginConnection,
@@ -45,6 +46,8 @@ const TREE_QUERY_NODES = 400_000;
  * lists cut long label lists short.
  */
 const ISSUE_LABELS = 20;
+/** GitHub assigns an issue to ten people at most, so this reads them all. */
+const ISSUE_ASSIGNEES = 10;
 /**
  * How many blockers a sync's read of an issue takes (les-cabochons/ajour#1080).
  * An issue with more gets the rest in one batched read after; GitHub allows
@@ -96,6 +99,134 @@ export const ISSUE_SETTLE_STATES: ConnectorSettleState[] = [
   { name: CLOSED_NOT_PLANNED, category: "Closed", done: true },
 ];
 
+/**
+ * The assignees to remove and add (ajour#1082), looked up before anything
+ * is written. The settle replaces only the assignee Ajour shows, the first
+ * of `assigneesOf`, and keeps the others: null removes that one alone.
+ * Undefined when it already shows that user, or no one for null.
+ */
+async function resolveAssignees(
+  client: GitHubClient,
+  issue: GitHubIssue,
+  login: string | null,
+  viewerLogin: string | undefined,
+) {
+  const [shown, ...others] = assigneesOf(issue, viewerLogin);
+  if (login === null ? shown === undefined : shown !== undefined && sameLogin(shown.login, login)) return undefined;
+  const remove = shown?.id ? [shown.id] : [];
+  if (login === null || others.some((other) => sameLogin(other.login, login))) return { remove, add: [] };
+  const user = (await client.query<{ user: { id: string } | null }>(USER_QUERY, { login })).user;
+  if (!user) throw new Error(`GitHub has no user "${login}".`);
+  return { remove, add: [user.id] };
+}
+
+/**
+ * Removes then adds assignees in one GraphQL document: GitHub runs its
+ * mutations in order, and an issue holds at most ten assignees.
+ */
+async function writeAssignees(client: GitHubClient, issue: GitHubIssue, { remove, add }: { remove: string[]; add: string[] }) {
+  try {
+    await client.query(
+      changesMutation([
+        remove.length ? "remove: removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $remove })" : "",
+        add.length ? "add: addAssigneesToAssignable(input: { assignableId: $id, assigneeIds: $add })" : "",
+      ]),
+      { id: issue.id, ...(remove.length ? { remove } : {}), ...(add.length ? { add } : {}) },
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Unknown error";
+    throw new Error(`GitHub could not assign the issue. The token needs write access to issues. ${detail}`);
+  }
+}
+
+/**
+ * The ids of the labels to add and remove by name (ajour#1082), looked up
+ * before anything is written. The issue's own labels answer first: one it
+ * already has isn't added, one it doesn't have isn't removed, and one to
+ * remove comes with its id. Only the labels left to add are looked up in
+ * the repository: one it doesn't have refuses the whole settle. Undefined
+ * when nothing is left to write.
+ */
+async function resolveLabels(
+  client: GitHubClient,
+  ref: IssueRef,
+  issue: GitHubIssue,
+  add: readonly string[],
+  remove: readonly string[],
+) {
+  const own = issue.labels?.nodes ?? [];
+  // Past the labels the read takes, the issue may have more than it shows.
+  const whole = own.length < ISSUE_LABELS;
+  const ownLabel = (name: string) => own.find((label) => sameLabel(label.name, name));
+  const toAdd = add.filter((name) => !ownLabel(name));
+  const removeIds = remove.flatMap((name) => ownLabel(name)?.id ?? []);
+  const toLookUp = [...toAdd, ...(whole ? [] : remove.filter((name) => !ownLabel(name)))];
+  if (toLookUp.length === 0 && removeIds.length === 0) return undefined;
+  if (toLookUp.length === 0) return { addIds: [], removeIds };
+  const [owner, name] = splitRepository(ref.repository);
+  const variables: Record<string, unknown> = { owner, name };
+  toLookUp.forEach((label, index) => (variables[`l${index}`] = label));
+  const found = (
+    await client.query<{ repository: Record<string, { id: string; name: string } | null> | null }>(
+      labelsQuery(toLookUp.length),
+      variables,
+    )
+  ).repository;
+  const idOf = (label: string) => found?.[`l${toLookUp.indexOf(label)}`]?.id;
+  const missing = toAdd.find((label) => !idOf(label));
+  if (missing) {
+    throw new Error(
+      `${ref.repository} has no label "${missing}". Create it in GitHub, or turn off Hand back to the agent.`,
+    );
+  }
+  return {
+    addIds: toAdd.map((label) => idOf(label)!),
+    removeIds: [...removeIds, ...toLookUp.slice(toAdd.length).flatMap((label) => idOf(label) ?? [])],
+  };
+}
+
+/** Adds and removes labels in one GraphQL document. */
+async function writeLabels(
+  client: GitHubClient,
+  issue: GitHubIssue,
+  { addIds, removeIds }: { addIds: string[]; removeIds: string[] },
+) {
+  if (!addIds.length && !removeIds.length) return;
+  try {
+    await client.query(
+      changesMutation([
+        addIds.length ? "add: addLabelsToLabelable(input: { labelableId: $id, labelIds: $add })" : "",
+        removeIds.length ? "remove: removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $remove })" : "",
+      ]),
+      { id: issue.id, ...(addIds.length ? { add: addIds } : {}), ...(removeIds.length ? { remove: removeIds } : {}) },
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Unknown error";
+    throw new Error(`GitHub could not change the issue's labels. The token needs write access to issues. ${detail}`);
+  }
+}
+
+/** A mutation of an issue by `$id`, with an `$add` and a `$remove` list for the fields that use them. */
+function changesMutation(fields: string[]) {
+  const used = fields.filter(Boolean);
+  const lists = (["add", "remove"] as const).filter((list) => used.some((field) => field.includes(`$${list}`)));
+  return `mutation($id: ID!${lists.map((list) => `, $${list}: [ID!]!`).join("")}) {
+  ${used.map((field) => `${field} { clientMutationId }`).join("\n  ")}
+}`;
+}
+
+/** GitHub logins and label names compare without case. */
+function sameLogin(left: string, right: string) {
+  return left.toLowerCase() === right.toLowerCase();
+}
+const sameLabel = sameLogin;
+
+interface GitHubUser {
+  id?: string;
+  login: string;
+  name?: string | null;
+}
+
 interface GitHubIssue {
   id: string;
   number: number;
@@ -105,8 +236,9 @@ interface GitHubIssue {
   state: "OPEN" | "CLOSED";
   stateReason: "COMPLETED" | "NOT_PLANNED" | "REOPENED" | "DUPLICATE" | null;
   repository: { nameWithOwner: string };
-  assignees: { nodes: { login: string; name?: string | null }[] };
-  labels?: { nodes: { name: string; color: string }[] };
+  /** At most `ISSUE_ASSIGNEES`; the id only where a write needs it. */
+  assignees: { nodes: GitHubUser[] };
+  labels?: { nodes: { id?: string; name: string; color: string }[] };
   /** Null when the repository has no issue types. */
   issueType?: { name: string } | null;
   parent?: RelatedIssue | null;
@@ -143,8 +275,8 @@ interface RelatedIssue
 const ISSUE_FIELDS = `
   id number url title body state stateReason
   repository { nameWithOwner }
-  assignees(first: 1) { nodes { login name } }
-  labels(first: ${ISSUE_LABELS}) { nodes { name color } }
+  assignees(first: ${ISSUE_ASSIGNEES}) { nodes { id login name } }
+  labels(first: ${ISSUE_LABELS}) { nodes { id name color } }
 `;
 
 const RELATED_FIELDS = `
@@ -218,6 +350,7 @@ function relatedFields(features: IssueFeatures) {
 
 function searchQuery(features: IssueRead) {
   return `query($q: String!, $after: String) {
+  viewer { login name }
   search(type: ISSUE, query: $q, first: ${SEARCH_PAGE_SIZE}, after: $after) {
     issueCount
     pageInfo { hasNextPage endCursor }
@@ -265,6 +398,7 @@ function subIssuesQuery(features: IssueFeatures) {
 }
 
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) { issue(number: $number) { ${ISSUE_FIELDS} } }
 }`;
 
@@ -275,6 +409,15 @@ const CLOSE_MUTATION = `mutation($id: ID!, $reason: IssueClosedStateReason!) {
 const RENAME_MUTATION = `mutation($id: ID!, $title: String!) {
   updateIssue(input: { id: $id, title: $title }) { issue { ${ISSUE_FIELDS} } }
 }`;
+
+const USER_QUERY = `query($login: String!) { user(login: $login) { id } }`;
+
+/** Each label's id in a repository, by name, one alias per label. */
+function labelsQuery(count: number) {
+  const declared = Array.from({ length: count }, (_, index) => `, $l${index}: String!`).join("");
+  const selected = Array.from({ length: count }, (_, index) => `l${index}: label(name: $l${index}) { id name }`).join(" ");
+  return `query($owner: String!, $name: String!${declared}) { repository(owner: $owner, name: $name) { ${selected} } }`;
+}
 
 const REOPEN_MUTATION = `mutation($id: ID!) {
   reopenIssue(input: { issueId: $id }) { issue { ${ISSUE_FIELDS} } }
@@ -313,9 +456,32 @@ function typeOf(issue: Pick<GitHubIssue, "issueType">) {
   return clamp(issue.issueType?.name ?? "", 120) || "Issue";
 }
 
+/**
+ * The issue's assignees, the user first when they are one of them: Ajour
+ * shows the first as the item's assignee, and a settle replaces that one
+ * (ajour#1082). Without the user's login, GitHub's order.
+ */
+function assigneesOf(issue: Pick<GitHubIssue, "assignees">, viewerLogin: string | undefined): GitHubUser[] {
+  const nodes = issue.assignees.nodes;
+  const index = viewerLogin ? nodes.findIndex((node) => sameLogin(node.login, viewerLogin)) : -1;
+  return index > 0 ? [nodes[index]!, ...nodes.slice(0, index), ...nodes.slice(index + 1)] : nodes;
+}
+
+/** The users a sync read answered with, by the client that read them. */
+const viewerByClient = new WeakMap<GitHubClient, string>();
+
+function rememberViewer(client: GitHubClient, viewer: { login: string } | null | undefined) {
+  if (viewer?.login) viewerByClient.set(client, viewer.login);
+}
+
+/** A GitHub user as Ajour's person: the login, and the name GitHub shows. */
+export function personOf(user: { login: string; name?: string | null }): ConnectorPerson {
+  return { id: user.login, displayName: user.name?.trim() || user.login };
+}
+
 /** The first assignee's display name, or their login when they have none. */
-function ownerOf(issue: Partial<Pick<GitHubIssue, "assignees">>) {
-  const first = issue.assignees?.nodes[0];
+function ownerOf(issue: Partial<Pick<GitHubIssue, "assignees">>, viewerLogin?: string) {
+  const first = issue.assignees ? assigneesOf({ assignees: issue.assignees }, viewerLogin)[0] : undefined;
   if (!first) return undefined;
   return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
@@ -328,10 +494,12 @@ function clamp(value: string, max: number) {
 export function toCandidate(
   connection: Pick<ConnectorPluginConnection, "id" | "label" | "tenantLabel">,
   issue: GitHubIssue,
+  viewerLogin?: string,
 ): ConnectorImportCandidateInput {
   const repository = issue.repository.nameWithOwner;
   const note = clamp(issue.body ?? "", MAX_NOTE_LENGTH);
-  const owner = ownerOf(issue);
+  const owner = ownerOf(issue, viewerLogin);
+  const [assignee, ...otherAssignees] = assigneesOf(issue, viewerLogin).map(personOf);
   const { state, stateCategory, stateDone } = stateOf(issue);
   return {
     source: "github",
@@ -350,6 +518,8 @@ export function toCandidate(
     stateCategory,
     stateDone,
     ...(owner ? { assignedTo: owner } : {}),
+    assignee: assignee ?? null,
+    otherAssignees,
     ...(issue.parent ? { parentSourceId: issue.parent.url } : {}),
     labels: toLabels(issue.labels?.nodes ?? []),
     // Only a read that asked for blockers sends them: without, Ajour keeps
@@ -487,6 +657,8 @@ function contextItemsOf(issues: GitHubIssue[], subIssues: Map<string, RelatedIss
 }
 
 interface SearchPage {
+  /** The user, whose login is the assignee id (ajour#1082). */
+  viewer?: { login: string; name?: string | null } | null;
   search: {
     issueCount: number;
     pageInfo: PageInfo;
@@ -519,8 +691,10 @@ async function searchPage(client: GitHubClient, connectionId: string, after: str
 async function searchAssignedIssues(client: GitHubClient, connectionId: string, blockers: boolean) {
   const issues: GitHubIssue[] = [];
   let after: string | null = null;
+  let viewer: SearchPage["viewer"];
   for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
     const { page: data, features } = await searchPage(client, connectionId, after, blockers);
+    viewer ??= data.viewer;
     if (data.search.issueCount > MAX_SEARCH_RESULTS) {
       throw new Error(
         "More than 1,000 open issues are assigned to you, GitHub search's limit. The sync was not applied.",
@@ -528,7 +702,7 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string, 
     }
     issues.push(...data.search.nodes.filter((node): node is GitHubIssue => "id" in node));
     after = nextCursor(data.search.pageInfo, after);
-    if (!after) return { issues, features };
+    if (!after) return { issues, features, viewer };
   }
   throw new Error("GitHub search still has more results at its 1,000-result limit. The sync was not applied.");
 }
@@ -567,8 +741,8 @@ async function fetchIssues(
       declarations.push(`$o${index}: String!`, `$r${index}: String!`, `$n${index}: Int!`);
       return `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${syncFields(features)} } }`;
     });
-    const query = `query(${declarations.join(", ")}) { ${selections.join("\n")} }`;
-    let data: Record<string, { issue: GitHubIssue | null } | null>;
+    const query = `query(${declarations.join(", ")}) { viewer { login } ${selections.join("\n")} }`;
+    let data: Record<string, { issue: GitHubIssue | null } | null> & { viewer?: { login: string } | null };
     try {
       data = strict
         ? await client.queryAllowing<typeof data>(query, variables, (error, answer) =>
@@ -587,8 +761,9 @@ async function fetchIssues(
     // A repository that answers null is gone, or the token lost access.
     if (skip === "deleted" && batch.some((_, index) => !data[`i${index}`]))
       throw new Error("GitHub no longer shows a repository of the changed issues.");
-    for (const entry of Object.values(data)) {
-      if (entry?.issue) issues.push(entry.issue);
+    rememberViewer(client, data.viewer);
+    for (const [alias, entry] of Object.entries(data)) {
+      if (alias !== "viewer" && entry && "issue" in entry && entry.issue) issues.push(entry.issue);
     }
   }
   return issues;
@@ -650,14 +825,20 @@ export async function syncIssues(
   // Blocking links matter only while a process profile is on, which is when
   // Ajour asks for spec trees; a check reads none, and Ajour keeps them.
   const blockers = options.specTrees !== undefined && !options.changedSince;
-  const { candidates, subIssues: treeSubIssues } = options.sourceIds
-    ? { candidates: await fetchNamedIssues(client, config, options.sourceIds, blockers), subIssues: new Map() }
-    : options.changedSince
-      ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
-      : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
+  const {
+    candidates,
+    subIssues: treeSubIssues,
+    viewer,
+  }: { candidates: GitHubIssue[]; subIssues: Map<string, RelatedIssue[]>; viewer?: SearchPage["viewer"] } =
+    options.sourceIds
+      ? { candidates: await fetchNamedIssues(client, config, options.sourceIds, blockers), subIssues: new Map() }
+      : options.changedSince
+        ? { candidates: await fetchChangedIssues(client, config, options.changedSince), subIssues: new Map() }
+        : await fetchAssignedAndClosed(client, config, workItems, options.specTrees);
   const features = featuresOf(config.connectionId);
   await fetchRestOfBlockers(client, candidates, features);
-  const items = candidates.map((issue) => toCandidate(connection, issue));
+  const viewerLogin = viewer?.login ?? viewerByClient.get(client);
+  const items = candidates.map((issue) => toCandidate(connection, issue, viewerLogin));
   const itemBytes = serializedBytes(items);
   if (treeSubIssues.size > 0 && itemBytes > RESULT_BUDGET_BYTES) {
     throw new Error(
@@ -677,6 +858,8 @@ export async function syncIssues(
     items,
     contextItems: contextItemsOf(candidates, subIssues, budget),
     workItemUpdates: [],
+    // Only a full sync names the user, as its search reads it.
+    ...(viewer ? { viewerAssignee: personOf(viewer) } : {}),
   };
 }
 
@@ -728,7 +911,7 @@ async function fetchAssignedAndClosed(
   workItems: ConnectorSyncWorkItem[],
   specTrees: SpecTrees | undefined,
 ) {
-  const { issues, features } = await searchAssignedIssues(client, config.connectionId, specTrees !== undefined);
+  const { issues, features, viewer } = await searchAssignedIssues(client, config.connectionId, specTrees !== undefined);
   const assigned = issues.filter((issue) => repositoryInScope(config, issue.repository.nameWithOwner));
   const tracked = new Set(workItems.map((workItem) => workItem.sourceId));
   const trees = specTrees
@@ -746,7 +929,7 @@ async function fetchAssignedAndClosed(
     return ref ? [ref] : [];
   });
   const closed = (await fetchIssues(client, missing, features)).filter((issue) => issue.state === "CLOSED");
-  return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues };
+  return { candidates: [...assigned, ...inTrees, ...closed], subIssues: trees.subIssues, viewer };
 }
 
 /** An issue as the search for the viewer's specs reads it: what a spec rule needs. */
@@ -1116,14 +1299,17 @@ export function requireIssueRef(config: GitHubConfig, sourceId: string) {
 
 async function fetchIssue(client: GitHubClient, ref: IssueRef) {
   const [owner, name] = splitRepository(ref.repository);
-  const data = await client.query<{ repository: { issue: GitHubIssue | null } | null }>(ISSUE_QUERY, {
+  const data = await client.query<{
+    viewer?: { login: string } | null;
+    repository: { issue: GitHubIssue | null } | null;
+  }>(ISSUE_QUERY, {
     owner,
     name,
     number: ref.number,
   });
   const issue = data.repository?.issue;
   if (!issue) throw new Error(`GitHub could not find issue ${ref.repository}#${ref.number}.`);
-  return issue;
+  return { issue, viewerLogin: data.viewer?.login };
 }
 
 export async function listIssueSettleStates(config: GitHubConfig, sourceId: string) {
@@ -1132,9 +1318,10 @@ export async function listIssueSettleStates(config: GitHubConfig, sourceId: stri
 }
 
 /**
- * Renames the issue, then opens or closes it. A priority alone writes
- * nothing: GitHub issues have none. Both go through GraphQL mutations, so
- * the write needs no REST endpoint.
+ * Renames the issue, assigns it, adds and removes labels, then opens or
+ * closes it. A priority alone writes nothing: GitHub issues have none. All
+ * go through GraphQL mutations, so the write needs no REST endpoint, and
+ * none that Review pull requests gates.
  */
 export async function writeIssueSettle(
   config: GitHubConfig,
@@ -1146,7 +1333,16 @@ export async function writeIssueSettle(
   }
 
   const client = new GitHubClient(config.connectionId);
-  let issue = await fetchIssue(client, ref);
+  const read = await fetchIssue(client, ref);
+  let { issue } = read;
+  // Every lookup comes before the first write, so a user or label GitHub
+  // doesn't have refuses the settle with nothing changed.
+  const assignees =
+    request.assignee !== undefined ? await resolveAssignees(client, issue, request.assignee, read.viewerLogin) : undefined;
+  const labels =
+    request.addLabels?.length || request.removeLabels?.length
+      ? await resolveLabels(client, ref, issue, request.addLabels ?? [], request.removeLabels ?? [])
+      : undefined;
   if (request.title !== undefined && request.title !== issue.title) {
     try {
       issue = (
@@ -1160,6 +1356,8 @@ export async function writeIssueSettle(
       throw new Error(`GitHub could not rename the issue. The token needs write access to issues. ${detail}`);
     }
   }
+  if (assignees) await writeAssignees(client, issue, assignees);
+  if (labels) await writeLabels(client, issue, labels);
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
     try {

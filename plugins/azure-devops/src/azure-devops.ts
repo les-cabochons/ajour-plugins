@@ -582,6 +582,18 @@ export function errorMessageOf(payload: { message?: unknown } | null) {
   return typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : "Request failed";
 }
 
+/** A request Azure DevOps refused, with its HTTP status and error type. */
+export class AzureRequestError extends Error {
+  readonly status: number;
+  readonly typeKey: string | undefined;
+
+  constructor(message: string, status: number, typeKey?: string) {
+    super(message);
+    this.status = status;
+    this.typeKey = typeKey;
+  }
+}
+
 /**
  * A failed answer's error: that the server is older than the plugin needs,
  * or Azure DevOps's status and `detail`, by default its message. An answer
@@ -590,7 +602,11 @@ export function errorMessageOf(payload: { message?: unknown } | null) {
 export async function failureOf(response: AzureResponse, detail?: string) {
   const payload = (await response.json().catch(() => null)) as { message?: unknown; typeKey?: unknown } | null;
   if (isVersionOutOfRange(payload)) return new Error(SERVER_TOO_OLD);
-  return new Error(`Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`);
+  return new AzureRequestError(
+    `Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`,
+    response.status,
+    typeof payload?.typeKey === "string" ? payload.typeKey : undefined,
+  );
 }
 
 export async function requestAzureDevOps<T>(
@@ -975,14 +991,24 @@ export async function updateAzureWorkItemFields(
   workItemId: string,
   // `null` clears the field.
   fields: Record<string, number | string | null>,
+  /**
+   * The revision the fields were read at: the update then applies only while
+   * the item is still at it, so a value built from what was read, such as
+   * System.Tags, never overwrites a change made since.
+   */
+  { atRevision }: { atRevision?: number } = {},
 ): Promise<AzureWorkItem | undefined> {
-  const operations = Object.entries(fields).map(([fieldName, value]) =>
-    value === null
-      ? { op: "remove", path: `/fields/${fieldName}` }
-      : { op: "add", path: `/fields/${fieldName}`, value },
-  );
+  const operations: Array<{ op: string; path: string; value?: number | string }> =
+    Object.entries(fields).map(([fieldName, value]) =>
+      value === null
+        ? { op: "remove", path: `/fields/${fieldName}` }
+        : { op: "add", path: `/fields/${fieldName}`, value },
+    );
   if (operations.length === 0) {
     return undefined;
+  }
+  if (atRevision !== undefined) {
+    operations.unshift({ op: "test", path: "/rev", value: atRevision });
   }
 
   return await requestAzureDevOps<AzureWorkItem>(

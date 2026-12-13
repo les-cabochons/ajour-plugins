@@ -481,6 +481,13 @@ export interface ConnectorImportCandidateInput {
   /** True for a closed issue. Ajour archives done items. */
   stateDone?: boolean;
   assignedTo?: string;
+  /**
+   * With `connector.assign`: the assignee Ajour shows and a settle replaces, by
+   * login, or null for no one (ajour#1082).
+   */
+  assignee?: ConnectorPerson | null;
+  /** The issue's other assignees, which a settle keeps. */
+  otherAssignees?: ConnectorPerson[];
   /** With `connector.labels`: the item's labels, at most 100; `color` is six hex digits without "#". */
   labels?: { name: string; color?: string }[];
   /**
@@ -561,6 +568,32 @@ export interface ConnectorSettleWriteRequest {
   priority?: ConnectorPriorityLevel;
   /** The issue's new title, sent because the manifest declares `connector.title.write`. */
   title?: string;
+  /**
+   * A login that replaces the assignee Ajour shows, or null to remove that
+   * one; the issue's other assignees stay. With `connector.assign`.
+   */
+  assignee?: string | null;
+  /** Label names to add and remove, with `connector.labels.write` (ajour#1082). */
+  addLabels?: string[];
+  removeLabels?: string[];
+}
+
+/** A GitHub user as Ajour's person: `id` is the login. */
+export interface ConnectorPerson {
+  id: string;
+  displayName: string;
+}
+
+/** The people an issue can be assigned to, for the settle dialog. */
+export interface ConnectorSearchAssigneesRequest {
+  sourceId: string;
+  /** Empty for the repository's first assignable people. */
+  query: string;
+  limit: number;
+}
+
+export interface ConnectorSearchAssigneesResult {
+  people: ConnectorPerson[];
 }
 
 /** The issue's values in GitHub after the write. */
@@ -596,6 +629,8 @@ export interface ConnectorPluginSyncResult {
   /** The items around the candidates. */
   contextItems?: ConnectorContextItem[];
   workItemUpdates?: ConnectorSyncWorkItemUpdate[];
+  /** On a full sync: the user, as each item's `assignee` names people (ajour#1082). */
+  viewerAssignee?: ConnectorPerson;
 }
 
 export interface BacklogReadDescriptionRequest {

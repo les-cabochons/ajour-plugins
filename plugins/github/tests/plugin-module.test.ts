@@ -290,6 +290,7 @@ describe("the source entrypoint", () => {
       "postItemComment",
       "readDescription",
       "replyToThread",
+      "searchAssignees",
       "setFileViewed",
       "setThreadResolved",
       "submitReview",

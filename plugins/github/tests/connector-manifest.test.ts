@@ -83,16 +83,19 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
-  it("declares issues as a connector with settle, written descriptions and titles, labels, comments, activity, changed since, spec trees and blocking links, and pull requests as a code host", () => {
+  it("declares issues as a connector with settle, assignees, written descriptions, titles and labels, comments, activity, changed since, spec trees and blocking links, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
     expect(flags).toEqual({
       settle: true,
+      // Each issue's assignees, assignee search, and assignee writes (ajour#1082).
+      assign: true,
       description: { write: true, maxLength: 65536 },
       // Titles write through the settle write (ajour#1094). GitHub takes 256
       // characters, more than the 240 Ajour writes, so no maxLength.
       title: { write: true },
-      labels: {},
+      // Labels read on every sync, and added and removed on the settle write (ajour#1082).
+      labels: { write: true },
       // Issue comments list and post (ajour#1070), up to GitHub's body limit.
       comments: { maxLength: 65536 },
       // An issue's creation, state and assignee changes (ajour#1086).

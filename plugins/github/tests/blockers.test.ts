@@ -45,6 +45,12 @@ function stubDependencies({
       const answer = link(kind, variables.blockingIssueId as string, variables.issueId as string);
       return answer instanceof Error ? answer : { [kind]: answer };
     }
+    if (call.query.includes("updateIssue(")) {
+      return { updateIssue: { issue: { ...issue(7), title: variables.title } } };
+    }
+    if (call.query.includes("closeIssue(")) {
+      return { closeIssue: { issue: { ...issue(7), state: "CLOSED", stateReason: "COMPLETED" } } };
+    }
     if (call.query.includes("createIssue")) {
       return { createIssue: { issue: { ...issue(12), url: url(12) } } };
     }
@@ -135,8 +141,44 @@ describe("blocker writes on a settle (ajour#1093)", () => {
     stubDependencies({ link: () => new Error("Issue dependencies are not enabled.") });
 
     await expect(writeIssueSettle(config, { sourceId: url(7), addBlockedBy: [url(4)] })).rejects.toThrow(
-      /^GitHub could not change what blocks the issue \(acme\/api#4\)\. The token needs write access to issues\. .*Issue dependencies are not enabled\.$/,
+      /^GitHub refused to change what blocks the issue \(acme\/api#4\): .*Issue dependencies are not enabled\.$/,
     );
+  });
+
+  it("writes the title and state before the links, and says they went through when a link fails", async () => {
+    const { calls } = stubDependencies({
+      link: (_kind, blocker, issueId) =>
+        blocker === "I_4" ? new Error("Cannot block an issue more than 50 times.") : { issue: { id: issueId } },
+    });
+
+    const settled = writeIssueSettle(config, {
+      sourceId: url(7),
+      title: "New",
+      state: "Closed",
+      addBlockedBy: [url(4), url(5)],
+    });
+
+    await expect(settled).rejects.toThrow(
+      /^GitHub refused to change what blocks the issue \(acme\/api#4\): .*more than 50 times\. The settle's other changes went through; the next sync shows them\.$/,
+    );
+    expect(calls.map((call) => /updateIssue\(|closeIssue\(|addBlockedBy/.exec(call.query)?.[0]).filter(Boolean)).toEqual([
+      "updateIssue(",
+      "closeIssue(",
+      "addBlockedBy",
+      "addBlockedBy",
+    ]);
+  });
+
+  it("says a link GitHub didn't confirm may have been made, without blaming the token", async () => {
+    stubDependencies({ link: () => ({ issue: null }) });
+
+    const error = await writeIssueSettle(config, { sourceId: url(7), removeBlockedBy: [url(3)] }).catch(
+      (caught: Error) => caught,
+    );
+    expect(String(error)).toMatch(
+      /GitHub didn't confirm the change to what blocks the issue \(acme\/api#3\), so it may have made it: .*doesn't name the issue\.$/,
+    );
+    expect(String(error)).not.toContain("write access");
   });
 });
 

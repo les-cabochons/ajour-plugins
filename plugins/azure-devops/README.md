@@ -436,9 +436,9 @@ to remove, from the last index down, and adds one for each new blocker. A
 blocker already linked, or one to remove that isn't, writes nothing; a
 successor link is never touched. The links go in the same update as the
 state, priority, assignee, title and tags, which starts with a `test` of
-`/rev`: when someone changed the item after the read, the settle fails with
-"The work item changed after Ajour read its links. Settle again, or turn off
-Hand back to the agent." `writeBlockers` in `src/blockers.ts` does the same
+`/rev`: when someone changed the item after the read, the write fails with
+"The work item changed after Ajour read its links, so Ajour changed nothing.
+Set the blockers again." `writeBlockers` in `src/blockers.ts` does the same
 on its own, for a create that links blockers after it makes the item.
 Writing links needs Work Items (Read & write), and Ajour counts it under the
 connection's Edit work items.

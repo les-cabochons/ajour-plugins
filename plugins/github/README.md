@@ -439,9 +439,10 @@ to link that GitHub doesn't have fails the settle with nothing changed, and
 a link the issue already has, or lacks, is left as it is. A hidden blocker
 (`#hidden-blocker-<n>`) can't be named to GitHub, so a write that names one
 is refused. Each link is then its own `addBlockedBy` or `removeBlockedBy`
-mutation, after labels and before a state change; one GitHub refuses fails
-the settle, naming it. Linking needs write access to issues, and no REST
-endpoint.
+mutation, after every other change of the settle, so a link GitHub refuses
+holds none of them back. The settle then fails, naming the links GitHub
+refused or didn't confirm, and saying the other changes went through.
+Linking needs write access to issues, and no REST endpoint.
 
 ### Activity
 

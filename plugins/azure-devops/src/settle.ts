@@ -235,9 +235,16 @@ export async function writeAzureSettle(
   };
 }
 
-/** Why an update at the revision read was refused, naming what was read. */
+/**
+ * Why an update at the revision read was refused, naming what was read.
+ * Tags come from a settle's hand-back, so that message says how to settle
+ * without it; links alone come from an agent, who sets them again.
+ */
 function changedSinceRead(tags: boolean, links: boolean) {
-  const read = tags && links ? "tags and links" : links ? "links" : "tags";
+  if (!tags) {
+    return "The work item changed after Ajour read its links, so Ajour changed nothing. Set the blockers again.";
+  }
+  const read = links ? "tags and links" : "tags";
   return `The work item changed after Ajour read its ${read}. Settle again, or turn off Hand back to the agent.`;
 }
 

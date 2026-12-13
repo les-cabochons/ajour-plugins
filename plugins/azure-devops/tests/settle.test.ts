@@ -687,7 +687,7 @@ describe("blocker writes (ajour#1093)", () => {
     await expect(
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addBlockedBy: [sourceId(8)] }),
     ).rejects.toThrow(
-      "The work item changed after Ajour read its links. Settle again, or turn off Hand back to the agent.",
+      "The work item changed after Ajour read its links, so Ajour changed nothing. Set the blockers again.",
     );
   });
 

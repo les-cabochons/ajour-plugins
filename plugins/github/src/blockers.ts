@@ -173,12 +173,25 @@ export async function writeBlockers(
   return failures;
 }
 
-/** What a settle's failed links say, as one error. */
-export function blockerWriteError(failures: readonly BlockerFailure[]) {
-  const names = failures.map((failure) => failure.name).join(", ");
-  return new Error(
-    `GitHub could not change what blocks the issue (${names}). The token needs write access to issues. ${failures[0]!.detail}`,
-  );
+/**
+ * What a settle's failed links say, as one error: the links GitHub refused
+ * and those it didn't confirm, and whether the settle's other changes went
+ * through, as they do before any link.
+ */
+export function blockerWriteError(failures: readonly BlockerFailure[], othersLanded: boolean) {
+  const refused = failures.filter((failure) => !failure.unconfirmed);
+  const unconfirmed = failures.filter((failure) => failure.unconfirmed);
+  const names = (list: readonly BlockerFailure[]) => list.map((failure) => failure.name).join(", ");
+  const sentences = [
+    refused.length > 0
+      ? `GitHub refused to change what blocks the issue (${names(refused)}): ${refused[0]!.detail}`
+      : "",
+    unconfirmed.length > 0
+      ? `GitHub didn't confirm the change to what blocks the issue (${names(unconfirmed)}), so it may have made it: ${unconfirmed[0]!.detail}`
+      : "",
+    othersLanded ? "The settle's other changes went through; the next sync shows them." : "",
+  ];
+  return new Error(sentences.filter(Boolean).map((sentence) => sentence.replace(/[.\s]*$/, ".")).join(" "));
 }
 
 /**

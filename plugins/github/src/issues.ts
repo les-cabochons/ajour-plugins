@@ -1386,10 +1386,11 @@ export async function listIssueSettleStates(config: GitHubConfig, sourceId: stri
 }
 
 /**
- * Renames the issue, assigns it, adds and removes labels and blockers,
- * then opens or closes it. A priority alone writes nothing: GitHub issues have none. All
- * go through GraphQL mutations, so the write needs no REST endpoint, and
- * none that Review pull requests gates.
+ * Renames the issue, assigns it, adds and removes labels, opens or closes
+ * it, then links and unlinks blockers, one mutation each, so a link GitHub
+ * refuses never holds back the rest. A priority alone writes nothing:
+ * GitHub issues have none. All go through GraphQL mutations, so the write
+ * needs no REST endpoint, and none that Review pull requests gates.
  */
 export async function writeIssueSettle(
   config: GitHubConfig,
@@ -1434,10 +1435,6 @@ export async function writeIssueSettle(
   }
   if (assignees) await writeAssignees(client, issue, assignees);
   if (labels) await writeLabels(client, issue, labels);
-  if (blockers) {
-    const failed = await writeBlockers(client, issue.id, blockers);
-    if (failed.length > 0) throw blockerWriteError(failed);
-  }
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
     try {
@@ -1455,6 +1452,18 @@ export async function writeIssueSettle(
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown error";
       throw new Error(`GitHub could not update the issue. The token needs write access to issues. ${detail}`);
+    }
+  }
+  if (blockers) {
+    const failed = await writeBlockers(client, issue.id, blockers);
+    if (failed.length > 0) {
+      const steps = blockers.add.length + blockers.remove.length;
+      const othersLanded =
+        failed.length < steps ||
+        (request.title !== undefined && request.title !== read.issue.title) ||
+        Boolean(assignees || labels) ||
+        (target !== undefined && target !== stateOf(read.issue).state);
+      throw blockerWriteError(failed, othersLanded);
     }
   }
   return stateOf(issue);

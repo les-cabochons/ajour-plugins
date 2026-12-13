@@ -12,6 +12,12 @@ export interface SpecTrees {
   rules: SpecRule[];
   /** A repository's own rules; an empty list turns spec trees off there. */
   projects?: Record<string, SpecRule[]>;
+  /**
+   * The issues Ajour created through its MCP server on this connection
+   * (ajour#1091), as URLs or `owner/repo#n`: each is in scope with its tree,
+   * whatever the rules say, in a repository whose rules are on.
+   */
+  created?: string[];
 }
 
 /** What a rule reads of an issue. */
@@ -49,7 +55,12 @@ export function readSpecTrees(value: unknown): SpecTrees | undefined {
     scope.projects && typeof scope.projects === "object"
       ? Object.fromEntries(Object.entries(scope.projects).map(([name, rules]) => [name, readRules(rules)]))
       : undefined;
-  return { rules: readRules(scope.rules), ...(projects ? { projects } : {}) };
+  const created = readStrings(scope.created);
+  return {
+    rules: readRules(scope.rules),
+    ...(projects ? { projects } : {}),
+    ...(created?.length ? { created } : {}),
+  };
 }
 
 /** The rules a repository follows: its own, else the connection's. */

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
 import { createIssue } from "../src/create.ts";
 import { createItem } from "../src/plugin.ts";
-import { pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
+import { PartialAnswer, StatusAnswer, pluginConnection, stubGitHub, type GraphQLCall } from "./support/github-ajour.ts";
 
 const config = buildGitHubConfig(pluginConnection({ exclude: "acme/legacy" }));
 
@@ -46,15 +46,39 @@ function stubRepository({ link = () => ({ addSubIssue: { clientMutationId: null 
         ],
       };
     }
-    return {
-      repository: call.variables.owner === "acme" && call.variables.name === "api" ? repository : null,
-      ...(call.query.includes("assignee:")
-        ? { assignee: call.variables.login === "octocat" ? { id: "U_octocat" } : null }
-        : {}),
-      ...(call.query.includes("parent:")
-        ? { parent: { issue: call.variables.parentNumber === 1 ? { id: "I_1" } : null } }
-        : {}),
+    // GitHub answers a missing repository, user or issue with null and a
+    // NOT_FOUND error beside the rest of the data.
+    const errors: { type: string; path: string[]; message: string }[] = [];
+    const repo = call.variables.owner === "acme" && call.variables.name === "api";
+    if (!repo) {
+      errors.push({
+        type: "NOT_FOUND",
+        path: ["repository"],
+        message: `Could not resolve to a Repository with the name '${String(call.variables.owner)}/${String(call.variables.name)}'.`,
+      });
+    }
+    const user = call.variables.login === "octocat";
+    if (call.query.includes("assignee:") && !user) {
+      errors.push({
+        type: "NOT_FOUND",
+        path: ["assignee"],
+        message: `Could not resolve to a User with the login of '${String(call.variables.login)}'.`,
+      });
+    }
+    const parent = call.variables.parentNumber === 1;
+    if (call.query.includes("parent:") && !parent) {
+      errors.push({
+        type: "NOT_FOUND",
+        path: ["parent", "issue"],
+        message: `Could not resolve to an Issue with the number of ${String(call.variables.parentNumber)}.`,
+      });
+    }
+    const data = {
+      repository: repo ? repository : null,
+      ...(call.query.includes("assignee:") ? { assignee: user ? { id: "U_octocat" } : null } : {}),
+      ...(call.query.includes("parent:") ? { parent: { issue: parent ? { id: "I_1" } : null } } : {}),
     };
+    return errors.length > 0 ? new PartialAnswer(data, errors) : data;
   });
 }
 
@@ -191,12 +215,64 @@ describe("createIssue (ajour#1091)", () => {
     expect(calls).toEqual([]);
   });
 
-  it("says nothing was created when the create itself fails", async () => {
+  it("says nothing was created when GitHub answers the create with errors", async () => {
     stubGitHub((call) => (call.query.includes("createIssue") ? new Error("Resource not accessible by personal access token") : { repository: { id: "R_api" } }));
 
-    await expect(createIssue(config, { sourceProject: "acme/api", title: "X" })).rejects.toThrow(
+    const failure = await createIssue(config, { sourceProject: "acme/api", title: "X" }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(
       /^GitHub could not create the issue\. The token needs write access to issues\. .*Resource not accessible/,
     );
+    expect(failure).not.toHaveProperty("mayHaveStarted");
+  });
+
+  it("says nothing was created when the lookups fail, before the create is sent", async () => {
+    const { calls } = stubGitHub(() => new StatusAnswer(502));
+
+    const failure = await createIssue(config, { sourceProject: "acme/api", title: "X" }).catch((error: unknown) => error);
+
+    expect((failure as Error).message).toMatch(/^GitHub couldn't look up what the issue needs, so it created nothing\./);
+    expect(failure).not.toHaveProperty("mayHaveStarted");
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["a 502 answer", () => new StatusAnswer(502)],
+    [
+      "a dropped connection",
+      () => {
+        throw new Error("socket hang up");
+      },
+    ],
+  ])("says GitHub may have created the issue after %s to the create", async (_, failCreate) => {
+    stubGitHub((call) => (call.query.includes("createIssue") ? failCreate() : { repository: { id: "R_api" } }));
+
+    const failure = await createIssue(config, { sourceProject: "acme/api", title: "X" }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/^GitHub didn't confirm the create, so it may have created the issue\. /);
+    // Ajour's hint that the create may have happened: it tells the agent to look first.
+    expect(failure).toHaveProperty("mayHaveStarted", true);
+  });
+});
+
+describe("a long repository name (ajour#1091)", () => {
+  it("answers the whole owner/repo#n reference and the issue's URL", async () => {
+    const owner = "o".repeat(39);
+    const name = "r".repeat(80);
+    const url = `https://github.com/${owner}/${name}/issues/12345`;
+    stubGitHub((call) =>
+      call.query.includes("createIssue")
+        ? { createIssue: { issue: { id: "I_long", number: 12345, url, repository: { nameWithOwner: `${owner}/${name}` } } } }
+        : { repository: { id: "R_long" } },
+    );
+
+    await expect(createIssue(config, { sourceProject: `${owner}/${name}`, title: "X" })).resolves.toEqual({
+      sourceId: url,
+      externalId: `${owner}/${name}#12345`,
+      url,
+    });
   });
 });
 

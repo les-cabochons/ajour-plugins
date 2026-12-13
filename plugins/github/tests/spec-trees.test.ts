@@ -290,6 +290,42 @@ describe("spec trees in a full sync", () => {
     expect(authored?.query).not.toContain("body");
   });
 
+  it("keeps the issues Ajour created through its MCP server, with their trees, whatever the rules say (ajour#1091)", async () => {
+    const calls = gitHubWith([
+      // A spec an agent just created: no sub-issue yet, so no tree top, and nobody has it.
+      { number: 90, author: "me", labels: ["ready-for-agent"] },
+      // One created earlier, named by its reference, with an item someone else has.
+      { number: 91, labels: ["ready-for-agent"] },
+      { number: 92, parent: 91, assignee: "maya" },
+      // The user's own issue that no rule makes a spec, which Ajour didn't create.
+      { number: 93, author: "me" },
+      // Created in a repository whose own rules turn spec trees off.
+      { number: 94, repository: "acme/web" },
+      // Created, then closed, and no longer tracked.
+      { number: 95, state: "CLOSED" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], {
+      specTrees: {
+        rules: [{ treeTop: true }],
+        projects: { "acme/web": [] },
+        created: [
+          "https://github.com/acme/api/issues/90",
+          "acme/api#91",
+          "https://github.com/acme/web/issues/94",
+          "https://github.com/acme/api/issues/95",
+        ],
+      },
+    });
+
+    expect(sourceIds(result.items)).toEqual([90, 91, 92]);
+    expect(result.items.map((item) => item.assignedTo)).toEqual([undefined, undefined, "maya"]);
+    expect(result.contextItems).toEqual([]);
+    // The created issues are read by name, in one batch, never searched for.
+    const named = calls.filter((call) => Object.keys(call.variables).some((key) => /^n\d+$/.test(key)));
+    expect(named.map((call) => Object.keys(call.variables).filter((key) => /^n\d+$/.test(key)).length)).toContain(3);
+  });
+
   it("follows a repository's own rules, and leaves out sub-issues of repositories the connection leaves out", async () => {
     gitHubWith([
       { number: 50, assignee: "me", repository: "acme/web" },

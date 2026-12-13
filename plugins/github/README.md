@@ -346,8 +346,12 @@ on, per repository, and a full sync also returns the whole tree of each spec
 in scope as backlog items, whoever has its issues. A spec is in scope when it
 is open, in a repository the connection reads, and it is assigned to you, is
 the spec of an issue assigned to you (the nearest issue up its parents that
-is a spec), or was created by you. A spec an agent creates through Ajour's
-MCP server counts as yours, since the agent writes with your token.
+is a spec), or was created by you. Ajour also sends the issues an agent
+created through its MCP server on the connection (`created`, ajour#1091):
+the plugin reads them by name, and each is in scope with its tree whatever
+the rules say, while its repository's rules are on. So a spec an agent just
+created stays in Backlog though it has no sub-issue yet, which a tree-top
+rule would need, and nobody has it.
 
 The plugin walks up the parents of your issues, then searches `author:@me`
 for your open issues: narrowed to the specs' labels when every rule is a
@@ -451,9 +455,18 @@ nothing created. `createIssue` then sets the title, body, labels, assignee and
 type at once. Linking the parent with `addSubIssue` is a second mutation:
 when GitHub refuses it, the issue stays, and the result names the link as
 missing, so the agent doesn't create the issue again. GitHub creates issues
-open. The plugin never deletes an issue. A new spec stays in Ajour's backlog
-after the next full sync because you authored it (see Spec trees). It needs
-the Issues permission set to Read and write.
+open. The plugin never deletes an issue. A new issue stays in Ajour's backlog
+after the next full sync, since Ajour keeps the issues it created and sends
+them with every full sync (see Spec trees). It needs the Issues permission
+set to Read and write.
+
+A failed create says whether GitHub may have made the issue. A failed lookup,
+or GitHub answering the create with errors, means it didn't. When no answer
+confirmed the create, because the request failed on its way, the connection
+dropped, or GitHub answered with a 5xx or something unreadable, the error
+carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
+before creating it again. A sub-issue link that wasn't confirmed is named as
+possibly missing.
 
 ### Descriptions
 

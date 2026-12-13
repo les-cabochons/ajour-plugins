@@ -1,6 +1,6 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
-import { GitHubClient, splitRepository } from "./github.ts";
+import { GitHubClient, splitRepository, UnconfirmedWriteError } from "./github.ts";
 import { requireIssueRef } from "./issues.ts";
 
 /*
@@ -12,6 +12,11 @@ import { requireIssueRef } from "./issues.ts";
  * mutation: when it fails, the issue stays, and the result names the link
  * as missing, so the agent doesn't create the issue again. Every call is a
  * GraphQL mutation or query, on the endpoint the plugin already uses.
+ *
+ * A failed create says whether GitHub may have made the issue: a plain
+ * error means it surely didn't (a lookup failed, or GitHub answered the
+ * create with errors), and one with `mayHaveStarted` means no answer
+ * confirmed it either way, so Ajour has the agent look before creating again.
  */
 
 const OPEN = "Open";
@@ -110,7 +115,7 @@ export async function createIssue(
   }
   let found: Lookups;
   try {
-    found = await client.query<Lookups>(
+    found = await client.queryAllowingMissing<Lookups>(
       lookupQuery({ labels: labels.length, types: Boolean(type), assignee: Boolean(request.assignee), parent: Boolean(parentRef) }),
       variables,
     );
@@ -145,7 +150,7 @@ export async function createIssue(
   let issue: CreatedIssue;
   try {
     issue = (
-      await client.query<{ createIssue: { issue: CreatedIssue } }>(CREATE_MUTATION, {
+      await client.mutation<{ createIssue: { issue: CreatedIssue } }>(CREATE_MUTATION, {
         input: {
           repositoryId: repo.id,
           title: request.title,
@@ -157,15 +162,24 @@ export async function createIssue(
       })
     ).createIssue.issue;
   } catch (error) {
+    if (error instanceof UnconfirmedWriteError) {
+      throw new UnconfirmedWriteError(
+        `GitHub didn't confirm the create, so it may have created the issue. ${errorText(error)}`,
+      );
+    }
     throw new Error(`GitHub could not create the issue. The token needs write access to issues. ${errorText(error)}`);
   }
 
   const missing: string[] = [];
   if (parentRef && parentId) {
     try {
-      await client.query(ADD_SUB_ISSUE_MUTATION, { issueId: parentId, subIssueId: issue.id });
+      await client.mutation(ADD_SUB_ISSUE_MUTATION, { issueId: parentId, subIssueId: issue.id });
     } catch (error) {
-      const reason = `It isn't a sub-issue of ${parentRef.repository}#${parentRef.number}: GitHub refused the link. ${errorText(error)}`;
+      const parent = `${parentRef.repository}#${parentRef.number}`;
+      const reason =
+        error instanceof UnconfirmedWriteError
+          ? `It may not be a sub-issue of ${parent}: GitHub didn't confirm the link. ${errorText(error)}`
+          : `It isn't a sub-issue of ${parent}: GitHub refused the link. ${errorText(error)}`;
       missing.push(reason.length <= MISSING_MAX ? reason : `${reason.slice(0, MISSING_MAX - 3).trimEnd()}...`);
     }
   }

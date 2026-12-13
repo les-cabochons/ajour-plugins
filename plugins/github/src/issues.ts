@@ -12,7 +12,7 @@ import type {
 } from "./contract.ts";
 import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
-import { anySpecRule, isSpec, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
+import { anySpecRule, isSpec, rulesFor, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -975,7 +975,10 @@ function nodesPerSubIssue(features: IssueRead) {
  * issue under each open spec of a repository in scope, at any depth, the
  * specs included. A spec is in scope when it is assigned to the viewer, is
  * the spec of an assigned issue (its nearest issue up the parents that is
- * one), or was created by the viewer. A sub-issue in a repository the
+ * one), or was created by the viewer. An issue Ajour created through its
+ * MCP server (`scope.created`, ajour#1091) is in scope too, read by name,
+ * whatever the rules say: a spec just created has no sub-issue yet, so it
+ * is no tree top, and nobody has it. A sub-issue in a repository the
  * connection leaves out stays out, with its own sub-issues. The spec's own
  * parent is not in its tree: it comes as context.
  */
@@ -988,11 +991,25 @@ async function fetchSpecTrees(
   tracked: ReadonlySet<string>,
 ) {
   const subIssues = new Map<string, RelatedIssue[]>();
-  if (!features.subIssues || !anySpecRule(scope)) return { issues: [], subIssues };
+  if (!anySpecRule(scope)) return { issues: [], subIssues };
   const specs = new Map<string, GitHubIssue>();
   const addSpec = (issue: GitHubIssue) => {
     if (issue.state === "OPEN" && repositoryInScope(config, issue.repository.nameWithOwner)) specs.set(issue.url, issue);
   };
+
+  // The issues Ajour created, in the repositories whose rules are on.
+  const createdRefs = new Map<string, IssueRef>();
+  for (const sourceId of scope.created ?? []) {
+    const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
+    if (ref && repositoryInScope(config, ref.repository) && rulesFor(scope, ref.repository).length > 0) {
+      createdRefs.set(`${ref.repository.toLowerCase()}#${ref.number}`, ref);
+    }
+  }
+  for (const issue of await fetchIssues(client, [...createdRefs.values()], features, { skip: "unseen" })) {
+    if (rulesFor(scope, issue.repository.nameWithOwner).length > 0) addSpec(issue);
+  }
+  // A server without sub-issues has no trees to walk: the created issues stand alone.
+  if (!features.subIssues) return { issues: [...specs.values()], subIssues };
 
   // Up the parents of each assigned issue to its nearest spec.
   const known = new Map(assigned.map((issue) => [issue.url, issue]));

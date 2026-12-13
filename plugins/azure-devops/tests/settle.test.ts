@@ -70,6 +70,7 @@ function fakeAzureDevOps({
   workflowFields,
   revAfterPatch,
   rev,
+  conflict,
 }: {
   items: Record<number, Record<string, unknown>>;
   queryIds?: number[];
@@ -81,6 +82,8 @@ function fakeAzureDevOps({
   revAfterPatch?: number;
   /** The item's revision a GET answers. */
   rev?: number;
+  /** How a PATCH whose `test /rev` fails is refused: someone changed the item since. */
+  conflict?: { status: number; message: string };
 }) {
   const patches: Array<{ id: number; body: unknown }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -110,6 +113,9 @@ function fakeAzureDevOps({
         patches.push({ id, body });
         if (rejectPatch) {
           return json({ message: rejectPatch }, 400);
+        }
+        if (conflict && body.some((operation) => operation.path === "/rev")) {
+          return json({ message: conflict.message, typeKey: "TestOperationFailedException" }, conflict.status);
         }
         for (const operation of body) {
           if (!operation.path.startsWith("/fields/")) continue;
@@ -533,6 +539,33 @@ describe("tag writes (ajour#1082)", () => {
       writeAzureSettle(buildConnection(), { sourceId: sourceId(7), removeLabels: ["needs-info"] }),
     ).resolves.toMatchObject({ state: "Active" });
     expect(azure.patches).toEqual([]);
+  });
+
+  it("says the item changed when its revision moved on before the tags were written", async () => {
+    const changed =
+      "The work item changed after Ajour read its tags. Settle again, or turn off Hand back to the agent.";
+    for (const conflict of [
+      { status: 409, message: "TF26071: This work item has been changed by someone else since you opened it." },
+      { status: 412, message: "Precondition failed." },
+      { status: 400, message: "Test operation failed. The value of /rev is 13, not 12." },
+    ]) {
+      fakeAzureDevOps({
+        items: { 7: task("Fix login", "Active", { "System.Tags": "ready-for-human" }) },
+        rev: 12,
+        conflict,
+      });
+      await expect(
+        writeAzureSettle(buildConnection(), { sourceId: sourceId(7), addLabels: ["ready-for-agent"] }),
+      ).rejects.toThrow(changed);
+    }
+    // A refusal of anything else keeps Azure DevOps' own words.
+    fakeAzureDevOps({
+      items: { 7: task("Fix login", "Active") },
+      rejectPatch: "The field 'State' contains the value 'Done' that is not in the list of supported values",
+    });
+    await expect(
+      writeAzureSettle(buildConnection(), { sourceId: sourceId(7), state: "Done", addLabels: ["ready-for-agent"] }),
+    ).rejects.toThrow("not in the list of supported values");
   });
 
   it("refuses a tag with a semicolon, which would split it in two, before writing", async () => {

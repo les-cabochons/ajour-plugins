@@ -272,7 +272,9 @@ takes `addLabels` and `removeLabels`. It reads the item's `System.Tags` and
 revision, removes and adds the names ignoring case, keeps every other tag as
 it was, and puts new tags last. The update carries the state, priority,
 assignee and title too, and starts with a `test` of `/rev`, so it fails
-rather than overwrite tags someone changed after the read. Removing the last
+rather than overwrite tags someone changed after the read: the settle then
+fails with "The work item changed after Ajour read its tags. Settle again,
+or turn off Hand back to the agent." Removing the last
 tag writes an empty `System.Tags`. Tags already right write nothing. A name
 with a `;` fails the settle, since Azure DevOps would split it into two
 tags. Changing tags needs Work Items (Read & write), as settle does.

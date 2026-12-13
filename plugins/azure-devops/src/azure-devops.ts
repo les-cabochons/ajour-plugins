@@ -587,10 +587,26 @@ export function errorMessageOf(payload: { message?: unknown } | null) {
  * or Azure DevOps's status and `detail`, by default its message. An answer
  * that isn't JSON has no message.
  */
+/** A request Azure DevOps refused, with its HTTP status and error type. */
+export class AzureRequestError extends Error {
+  readonly status: number;
+  readonly typeKey: string | undefined;
+
+  constructor(message: string, status: number, typeKey?: string) {
+    super(message);
+    this.status = status;
+    this.typeKey = typeKey;
+  }
+}
+
 export async function failureOf(response: AzureResponse, detail?: string) {
   const payload = (await response.json().catch(() => null)) as { message?: unknown; typeKey?: unknown } | null;
   if (isVersionOutOfRange(payload)) return new Error(SERVER_TOO_OLD);
-  return new Error(`Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`);
+  return new AzureRequestError(
+    `Azure DevOps request failed (${response.status}): ${detail ?? errorMessageOf(payload)}`,
+    response.status,
+    typeof payload?.typeKey === "string" ? payload.typeKey : undefined,
+  );
 }
 
 export async function requestAzureDevOps<T>(

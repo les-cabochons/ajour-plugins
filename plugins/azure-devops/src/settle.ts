@@ -1,4 +1,5 @@
 import {
+  AzureRequestError,
   getProjectName,
   normalizeDisplayValue,
   parseAzureWorkItemId,
@@ -179,10 +180,14 @@ export async function writeAzureSettle(
     if (tags !== undefined) fields["System.Tags"] = tags;
   }
 
-  const updated =
-    (await updateAzureWorkItemFields(config, String(id), fields, {
-      atRevision: fields["System.Tags"] !== undefined ? read?.rev : undefined,
-    })) ?? read;
+  const atRevision = fields["System.Tags"] !== undefined ? read?.rev : undefined;
+  let updated: AzureWorkItem | undefined;
+  try {
+    updated = (await updateAzureWorkItemFields(config, String(id), fields, { atRevision })) ?? read;
+  } catch (error) {
+    if (atRevision !== undefined && isRevisionConflict(error)) throw new Error(TAGS_CHANGED);
+    throw error;
+  }
   if (!updated) {
     throw new Error("A settle write needs a state, a priority, an assignee, a title or tags.");
   }
@@ -206,4 +211,22 @@ export async function writeAzureSettle(
         )
       : undefined,
   };
+}
+
+const TAGS_CHANGED =
+  "The work item changed after Ajour read its tags. Settle again, or turn off Hand back to the agent.";
+
+/**
+ * Whether Azure DevOps refused an update because its `test /rev` failed:
+ * someone changed the item after the tags were read. It answers 409 or 412,
+ * or names the failed test operation.
+ */
+function isRevisionConflict(error: unknown) {
+  if (!(error instanceof AzureRequestError)) return false;
+  return (
+    error.status === 409 ||
+    error.status === 412 ||
+    /TestOperationFailed/i.test(error.typeKey ?? "") ||
+    /TF26071|test operation failed/i.test(error.message)
+  );
 }

@@ -277,14 +277,56 @@ describe("createItem", () => {
     );
   });
 
-  it.each([
-    ["a 5xx", () => json({ message: "Internal error" }, 503)],
-    ["a timeout", () => json({ message: "Timed out" }, 408)],
-    ["an answer that isn't JSON", () => ({ status: 200, headers: {}, body: "<html>" })],
-    ["a null answer", () => json(null)],
-    ["an answer without the new id", () => json({ fields: { "System.Title": "Checkout v2" } })],
-  ])("says the item may have been created after %s", async (_name, answer) => {
-    stubAzure({ answer });
+  /*
+   * The create's outcome, by one rule: "no" only when Azure DevOps itself
+   * refused it, with a 4xx and its own JSON error. Anything else may follow
+   * a create it made, so it is unconfirmed (`mayHaveStarted`). The plugin's
+   * refusals before it calls the broker are the tests after this table.
+   */
+  const brokerError = (code: string, message: string) => () => {
+    throw Object.assign(new Error(message), { name: "AjourRequestError", code });
+  };
+  const OUTCOMES: [string, (request: RecordedHttpRequest) => ReturnType<typeof json>, "no" | "unknown"][] = [
+    ["a 400 with Azure DevOps's message", () => json({ message: "TF401347: Invalid tree name." }, 400), "no"],
+    ["a 401 with Azure DevOps's message", () => json({ message: "TF400813: Not authorized." }, 401), "no"],
+    ["a 403 with Azure DevOps's message", () => json({ message: "TF237111: No permission." }, 403), "no"],
+    ["a 404 with Azure DevOps's message", () => json({ message: "TF200016: No such project." }, 404), "no"],
+    [
+      "a 400 naming only a required field",
+      () => json({ customProperties: { ReferenceName: "Custom.Risk", FieldStatusFlags: "required" } }, 400),
+      "no",
+    ],
+    ["a 400 whose body isn't JSON", () => ({ status: 400, headers: {}, body: "<html>Bad Request</html>" }), "unknown"],
+    ["a 401 with no body", () => ({ status: 401, headers: {}, body: "" }), "unknown"],
+    ["a 403 whose JSON has no message", () => json({ error: "denied" }, 403), "unknown"],
+    ["a 408 with a message", () => json({ message: "Timed out" }, 408), "unknown"],
+    ["a 500", () => json({ message: "Internal error" }, 500), "unknown"],
+    ["a 503", () => json({ message: "Unavailable" }, 503), "unknown"],
+    [
+      "a 203 sign-in page",
+      () => ({ status: 203, headers: { "content-type": "text/html" }, body: "<html>Sign in</html>" }),
+      "unknown",
+    ],
+    ["a 302 redirect", () => ({ status: 302, headers: {}, body: "" }), "unknown"],
+    ["a 303 to the new item", () => ({ status: 303, headers: {}, body: "" }), "unknown"],
+    ["a 200 that isn't JSON", () => ({ status: 200, headers: {}, body: "<html>" }), "unknown"],
+    ["a 200 with null", () => json(null), "unknown"],
+    ["a 200 without the new id", () => json({ fields: { "System.Title": "Checkout v2" } }), "unknown"],
+    ["the broker's refused", brokerError("refused", "The service answered from a private address."), "unknown"],
+    ["the broker's limit", brokerError("limit", "The service's answer is larger than 8 MB."), "unknown"],
+    ["the broker's timeout", brokerError("timeout", "The service took too long."), "unknown"],
+    ["the broker's network", brokerError("network", "socket hang up"), "unknown"],
+    [
+      "an error without a code",
+      () => {
+        throw new Error("Something else");
+      },
+      "unknown",
+    ],
+  ];
+
+  it.each(OUTCOMES)("after %s, says whether it created the item: %s", async (_name, answer, outcome) => {
+    const fake = stubAzure({ answer });
 
     const error = await createItem(pluginConnection(), {
       sourceProject: "Mercury",
@@ -292,68 +334,15 @@ describe("createItem", () => {
       title: "Checkout v2",
     }).catch((caught: unknown) => caught);
 
-    expect(error).toMatchObject({ mayHaveStarted: true });
-  });
-
-  it("says the item may have been created when the connection drops during the create", async () => {
-    installAjour((request) => {
-      if (request.method === "POST") {
-        throw Object.assign(new Error("socket hang up"), { name: "AjourRequestError", code: "network" });
-      }
-      return json(PARENT);
-    });
-
-    const error = await createItem(pluginConnection(), {
-      sourceProject: "Mercury",
-      itemType: "Feature",
-      title: "Checkout v2",
-    }).catch((caught: unknown) => caught);
-
-    expect(error).toMatchObject({ mayHaveStarted: true });
-  });
-
-  it("says the item may have been created when the broker drops the create's answer past a limit", async () => {
-    // The broker answers `limit` before sending, and after it too: for an
-    // answer over its size limit, or one it couldn't check for secrets.
-    installAjour((request) => {
-      if (request.method === "POST") {
-        throw Object.assign(new Error("The service's answer is larger than 8 MB."), {
-          name: "AjourRequestError",
-          code: "limit",
-        });
-      }
-      return json(PARENT);
-    });
-
-    const error = await createItem(pluginConnection(), {
-      sourceProject: "Mercury",
-      itemType: "Feature",
-      title: "Checkout v2",
-    }).catch((caught: unknown) => caught);
-
-    expect(error).toMatchObject({ mayHaveStarted: true });
-    expect((error as Error).message).toContain("may have created the Feature");
-  });
-
-  it("says nothing was created when the broker refused to send the create", async () => {
-    installAjour((request) => {
-      if (request.method === "POST") {
-        throw Object.assign(new Error("Turn the plugin on to reach the network."), {
-          name: "AjourRequestError",
-          code: "refused",
-        });
-      }
-      return json(PARENT);
-    });
-
-    const error = await createItem(pluginConnection(), {
-      sourceProject: "Mercury",
-      itemType: "Feature",
-      title: "Checkout v2",
-    }).catch((caught: unknown) => caught);
-
-    expect((error as Error).message).toContain("Ajour didn't send the create to Azure DevOps.");
-    expect(error).not.toHaveProperty("mayHaveStarted");
+    expect(creates(fake.requests)).toHaveLength(1);
+    expect(error).toBeInstanceOf(Error);
+    if (outcome === "no") {
+      expect(error).not.toHaveProperty("mayHaveStarted");
+      expect((error as Error).message).toMatch(/^Azure DevOps (refused to create|requires) /);
+    } else {
+      expect(error).toMatchObject({ mayHaveStarted: true });
+      expect((error as Error).message).toContain("may have created");
+    }
   });
 
   it("returns the created item when the answer's relations aren't a list, with the parent link unconfirmed", async () => {

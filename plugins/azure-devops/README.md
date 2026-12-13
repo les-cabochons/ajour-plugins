@@ -446,14 +446,17 @@ does for a description written to an item without one. Tags that don't exist yet
 adds them. The plugin never deletes a work item. It needs Work Items (Read &
 write).
 
-A failed create says whether Azure DevOps may have made the item. A failed
-read of the parent, a request the broker didn't send, a sign-in answer or
-another refusal (4xx) means it didn't; a required field Ajour doesn't set is
-named, as `Custom.Risk` and Azure DevOps's own rule message. When no answer
-confirmed the create, because the connection dropped, the request timed out,
-Azure DevOps answered with a 5xx or something that doesn't name the new work
-item, the error carries `mayHaveStarted`, and Ajour tells the agent to look
-for it before creating it again. An answer that doesn't show the parent link
+A failed create says whether Azure DevOps may have made the item, by one
+rule. It says Azure DevOps made nothing only when Azure DevOps itself refused
+the create, with a 4xx and its own JSON error, or when the plugin refused
+before sending it, such as for a parent it couldn't read. A required field
+Ajour doesn't set is named, as `Custom.Risk` and Azure DevOps's own rule
+message. Anything else may follow a create Azure DevOps made: any error from
+Ajour's broker, whatever its code, a sign-in page or a redirect, a 408 or a
+5xx, a lost connection or a timeout, a 4xx without Azure DevOps's JSON error,
+or an answer that doesn't name the new work item. Then the error carries
+`mayHaveStarted`, and Ajour tells the agent to look for it before creating
+it again. An answer that doesn't show the parent link
 names the link as possibly missing, with the new item.
 
 ## Blocking links

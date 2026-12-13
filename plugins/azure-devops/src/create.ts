@@ -3,8 +3,8 @@ import {
   parseAzureWorkItemId,
   requestAzureDevOps,
   sendAzureDevOps,
-  TOKEN_REJECTED,
   type AzureDevOpsConnectionInput,
+  type AzureResponse,
   type AzureWorkItem,
 } from "./azure-devops.ts";
 import { toAzureMarkdown } from "./comments.ts";
@@ -22,13 +22,8 @@ import { requireTagName } from "./settle.ts";
  * link, so Azure DevOps makes all of it or none of it: a refused link
  * refuses the create.
  *
- * A failed create says whether Azure DevOps may have made the item. A plain
- * error means it surely didn't: a read before the create failed, the broker
- * refused to send it, or Azure DevOps refused it (4xx), such as for a
- * required field Ajour doesn't set, which the message names. An error with
- * `mayHaveStarted` means nothing confirmed it either way (a lost connection,
- * a timeout, a broker limit, a 5xx, an answer that doesn't name the new
- * item), so Ajour has the agent look before creating it again.
+ * A failed create says whether Azure DevOps may have made the item, by the
+ * one rule `failedCreate` writes down.
  */
 
 /** The link type that makes the new item the parent's child. */
@@ -113,22 +108,44 @@ function requiredFieldsOf(payload: unknown) {
   return fields;
 }
 
-/** Why Azure DevOps refused the create, from its answer: the required fields first, then its own message. */
-async function refusalOf(response: Awaited<ReturnType<typeof sendAzureDevOps>>, type: string, project: string) {
-  const payload = (await response.json().catch(() => null)) as { message?: unknown } | null;
-  const message = typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : undefined;
-  const required = requiredFieldsOf(payload);
-  if (required.length > 0) {
-    return new Error(
-      `Azure DevOps requires ${required.join(", ")} on a new ${type} in ${project}, which Ajour doesn't set.${message ? ` ${message}` : ""}`,
+/**
+ * The error for a failed create, by one rule. A plain error, which says
+ * Azure DevOps made nothing, comes only from Azure DevOps refusing the create
+ * itself: a 4xx other than 408 whose body is its own JSON error, naming a
+ * message or a required field. The plugin's refusals before it calls the
+ * broker are plain errors too. Any other failure may follow a create Azure
+ * DevOps made, so it is an `UnconfirmedCreateError`, and Ajour has the agent
+ * look before creating the item again: any broker error whatever its code,
+ * since the broker can refuse or drop an answer after it sent the request; a
+ * 203 sign-in page or a redirect; a 408 or a 5xx; a network failure or a
+ * timeout; a 4xx body that isn't Azure DevOps's JSON error; and a success
+ * that doesn't name the new item.
+ */
+async function failedCreate(failure: { response: AzureResponse } | { thrown: unknown }, type: string, project: string) {
+  if ("thrown" in failure) {
+    return new UnconfirmedCreateError(
+      `Ajour couldn't confirm whether Azure DevOps made the ${type}, so it may have created it. ${errorText(failure.thrown)}`,
     );
   }
-  return new Error(`Azure DevOps refused to create the ${type} in ${project} (${response.status}): ${message ?? "Request failed"}`);
+  const { status } = failure.response;
+  if (status === 203 || (status >= 300 && status < 400)) {
+    return new UnconfirmedCreateError(
+      `Azure DevOps answered the create with a sign-in page or a redirect (${status}). It may have turned the token away, but nothing confirms it, so it may have created the ${type}.`,
+    );
+  }
+  if (status >= 400 && status < 500 && status !== 408) {
+    const payload = (await failure.response.json().catch(() => null)) as { message?: unknown } | null;
+    const message = typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : undefined;
+    const required = requiredFieldsOf(payload);
+    if (required.length > 0) {
+      return new Error(
+        `Azure DevOps requires ${required.join(", ")} on a new ${type} in ${project}, which Ajour doesn't set.${message ? ` ${message}` : ""}`,
+      );
+    }
+    if (message) return new Error(`Azure DevOps refused to create the ${type} in ${project} (${status}): ${message}`);
+  }
+  return new UnconfirmedCreateError(`Azure DevOps answered the create with ${status}, so it may have created the ${type}.`);
 }
-
-/** The broker's code for a request it didn't complete, such as `refused` or `limit`. */
-const brokerCodeOf = (error: unknown) =>
-  ((error as { cause?: unknown })?.cause as { code?: unknown } | undefined)?.code;
 
 /** Whether the work item answers the parent link to `parentId`. */
 function linksParent(item: AzureWorkItem, parentId: number) {
@@ -187,7 +204,7 @@ export async function createAzureWorkItem(
     ...(parent ? [{ op: "add", path: "/relations/-", value: { rel: PARENT_LINK, url: parent.url } }] : []),
   ];
 
-  let response: Awaited<ReturnType<typeof sendAzureDevOps>>;
+  let response: AzureResponse;
   try {
     response = await sendAzureDevOps(
       config,
@@ -199,31 +216,10 @@ export async function createAzureWorkItem(
         body: JSON.stringify(operations),
       },
     );
-  } catch (error) {
-    // The broker refuses before it sends. A `limit` may come after: for an
-    // answer too large, or one it couldn't check for secrets, which it drops.
-    // Its reason doesn't reach the plugin, so a limit confirms nothing.
-    const code = brokerCodeOf(error);
-    if (code === "refused") throw new Error(`Ajour didn't send the create to Azure DevOps. ${errorText(error)}`);
-    if (code === "limit") {
-      throw new UnconfirmedCreateError(
-        `Ajour didn't send the create or dropped Azure DevOps's answer, so it may have created the ${type}. ${errorText(error)}`,
-      );
-    }
-    throw new UnconfirmedCreateError(
-      `Azure DevOps didn't answer the create, so it may have created the ${type}. ${errorText(error)}`,
-    );
+  } catch (thrown) {
+    throw await failedCreate({ thrown }, type, project);
   }
-  // A 203 sign-in page or a redirect to sign in: the token was turned away before the create.
-  if (response.status === 203 || (response.status >= 300 && response.status < 400)) {
-    throw new Error(TOKEN_REJECTED);
-  }
-  if (response.status >= 500 || response.status === 408) {
-    throw new UnconfirmedCreateError(
-      `Azure DevOps answered the create with ${response.status}, so it may have created the ${type}.`,
-    );
-  }
-  if (!response.ok) throw await refusalOf(response, type, project);
+  if (response.status === 203 || !response.ok) throw await failedCreate({ response }, type, project);
 
   let created: AzureWorkItem | null;
   try {

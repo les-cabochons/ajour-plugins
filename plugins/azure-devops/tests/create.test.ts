@@ -312,6 +312,68 @@ describe("createItem", () => {
     expect(error).toMatchObject({ mayHaveStarted: true });
   });
 
+  it("says the item may have been created when the broker drops the create's answer past a limit", async () => {
+    // The broker answers `limit` before sending, and after it too: for an
+    // answer over its size limit, or one it couldn't check for secrets.
+    installAjour((request) => {
+      if (request.method === "POST") {
+        throw Object.assign(new Error("The service's answer is larger than 8 MB."), {
+          name: "AjourRequestError",
+          code: "limit",
+        });
+      }
+      return json(PARENT);
+    });
+
+    const error = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ mayHaveStarted: true });
+    expect((error as Error).message).toContain("may have created the Feature");
+  });
+
+  it("says nothing was created when the broker refused to send the create", async () => {
+    installAjour((request) => {
+      if (request.method === "POST") {
+        throw Object.assign(new Error("Turn the plugin on to reach the network."), {
+          name: "AjourRequestError",
+          code: "refused",
+        });
+      }
+      return json(PARENT);
+    });
+
+    const error = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+    }).catch((caught: unknown) => caught);
+
+    expect((error as Error).message).toContain("Ajour didn't send the create to Azure DevOps.");
+    expect(error).not.toHaveProperty("mayHaveStarted");
+  });
+
+  it("returns the created item when the answer's relations aren't a list, with the parent link unconfirmed", async () => {
+    stubAzure({ answer: () => json({ id: 42, fields: { "System.TeamProject": "Mercury" }, relations: {} }) });
+
+    const result = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Product Backlog Item",
+      title: "Card form",
+      parentSourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/7`,
+    });
+
+    expect(result).toMatchObject({
+      externalId: "42",
+      missing: [
+        "It may not be a child of #7: Azure DevOps's answer doesn't show the parent link. Check #42 in Azure DevOps.",
+      ],
+    });
+  });
+
   it("reports a parent link the answer doesn't show, rather than hiding it", async () => {
     stubAzure({ answer: () => json(createdItem(42, { "System.Title": "Card form" })) });
 

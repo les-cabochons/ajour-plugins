@@ -154,12 +154,14 @@ describe("Azure DevOps spec trees", () => {
       ["21", sourceId(20)],
     ]);
 
-    // Its project's rules off: the created item follows the usual rules.
-    serveFixture(fixture);
+    // Its project's rules off: the created item follows the usual rules,
+    // and isn't read, as its address names the project.
+    const { requests } = serveFixture(fixture);
     const off = await plugin.syncConnection!(connection(), [], {
       specTrees: { ...FEATURES, projects: { [PROJECT]: [] }, created: [sourceId(20)] },
     } as never);
     expect(off.items).toEqual([]);
+    expect(batches(requests).flatMap((batch) => batch.ids)).not.toContain(20);
   });
 
   it("brings the tree of a spec the user created, found by a WIQL search narrowed to the spec rules", async () => {

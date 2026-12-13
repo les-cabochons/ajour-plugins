@@ -1552,9 +1552,14 @@ async function findSpecs(
   // The items an agent created through Ajour, each a tree top whatever the
   // rules say, while its project's rules are on: a backlog item filed at the
   // top that nobody has yet stays.
+  // Its address names its project, so one whose rules are off isn't read.
   const created = [
     ...new Set(
-      (scope.created ?? []).flatMap((sourceId) => parseAzureWorkItemId(sourceId, config.organizationUrl) ?? []),
+      (scope.created ?? []).flatMap((sourceId) => {
+        const project = projectOfSourceId(config, sourceId);
+        if (project === undefined || rulesFor(scope, project).length === 0) return [];
+        return parseAzureWorkItemId(sourceId, config.organizationUrl) ?? [];
+      }),
     ),
   ];
   await reader.read(created.filter((id) => !allItems.has(id)), false);
@@ -2307,6 +2312,27 @@ export async function fetchAzureDevOpsImportCandidates(
 ): Promise<AzureDevOpsImportFetchResult> {
   const syncContext = await fetchAzureDevOpsSyncContext(config);
   return { items: syncContext.items };
+}
+
+/**
+ * The project a source id names, as Ajour stores work items:
+ * `{organization}/{project}/_workitems/edit/{id}`.
+ */
+export function projectOfSourceId(
+  config: AzureDevOpsConnectionInput,
+  sourceId: string,
+) {
+  try {
+    const organizationPath = new URL(config.organizationUrl).pathname.replace(
+      /\/+$/,
+      "",
+    );
+    const path = new URL(sourceId).pathname.slice(organizationPath.length);
+    const match = /^\/([^/]+)\/_workitems\/edit\/\d+\/?$/.exec(path);
+    return match ? decodeURIComponent(match[1]!) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The work item id at the end of a source URL, such as `.../_workitems/edit/42`. */

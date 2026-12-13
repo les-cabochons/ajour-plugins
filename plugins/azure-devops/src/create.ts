@@ -24,11 +24,11 @@ import { requireTagName } from "./settle.ts";
  *
  * A failed create says whether Azure DevOps may have made the item. A plain
  * error means it surely didn't: a read before the create failed, the broker
- * didn't send it, or Azure DevOps refused it (4xx), such as for a required
- * field Ajour doesn't set, which the message names. An error with
+ * refused to send it, or Azure DevOps refused it (4xx), such as for a
+ * required field Ajour doesn't set, which the message names. An error with
  * `mayHaveStarted` means nothing confirmed it either way (a lost connection,
- * a timeout, a 5xx, an answer that doesn't name the new item), so Ajour has
- * the agent look before creating it again.
+ * a timeout, a broker limit, a 5xx, an answer that doesn't name the new
+ * item), so Ajour has the agent look before creating it again.
  */
 
 /** The link type that makes the new item the parent's child. */
@@ -126,15 +126,14 @@ async function refusalOf(response: Awaited<ReturnType<typeof sendAzureDevOps>>, 
   return new Error(`Azure DevOps refused to create the ${type} in ${project} (${response.status}): ${message ?? "Request failed"}`);
 }
 
-/** Whether the broker didn't send the request at all: refused by the manifest or access, or past a limit. */
-function notSent(error: unknown) {
-  const code = ((error as { cause?: unknown })?.cause as { code?: unknown } | undefined)?.code;
-  return code === "refused" || code === "limit";
-}
+/** The broker's code for a request it didn't complete, such as `refused` or `limit`. */
+const brokerCodeOf = (error: unknown) =>
+  ((error as { cause?: unknown })?.cause as { code?: unknown } | undefined)?.code;
 
 /** Whether the work item answers the parent link to `parentId`. */
 function linksParent(item: AzureWorkItem, parentId: number) {
-  return (item.relations ?? []).some((relation) => {
+  if (!Array.isArray(item.relations)) return false;
+  return item.relations.some((relation) => {
     if (relation?.rel !== PARENT_LINK || typeof relation.url !== "string") return false;
     const match = /\/workItems\/(\d+)(?:$|[/?#])/i.exec(relation.url);
     return match !== null && Number(match[1]) === parentId;
@@ -201,7 +200,16 @@ export async function createAzureWorkItem(
       },
     );
   } catch (error) {
-    if (notSent(error)) throw new Error(`Ajour didn't send the create to Azure DevOps. ${errorText(error)}`);
+    // The broker refuses before it sends. A `limit` may come after: for an
+    // answer too large, or one it couldn't check for secrets, which it drops.
+    // Its reason doesn't reach the plugin, so a limit confirms nothing.
+    const code = brokerCodeOf(error);
+    if (code === "refused") throw new Error(`Ajour didn't send the create to Azure DevOps. ${errorText(error)}`);
+    if (code === "limit") {
+      throw new UnconfirmedCreateError(
+        `Ajour didn't send the create or dropped Azure DevOps's answer, so it may have created the ${type}. ${errorText(error)}`,
+      );
+    }
     throw new UnconfirmedCreateError(
       `Azure DevOps didn't answer the create, so it may have created the ${type}. ${errorText(error)}`,
     );

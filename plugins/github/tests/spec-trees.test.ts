@@ -73,10 +73,12 @@ function gitHubWith(
   /** The `blockedBy(first:)` of the query being answered, or undefined when it asks for none. */
   let blockersAsked: number | undefined;
   const blockers = (issue: FakeIssue) => {
-    const all = (issue.blockedBy ?? []).map((number) => byNumber.get(number)!);
+    // A blocker the fake doesn't hold is one the token can't see: GitHub
+    // counts it but leaves it out of the nodes.
+    const all = (issue.blockedBy ?? []).map((number) => byNumber.get(number));
     return {
       totalCount: all.length,
-      nodes: all.slice(0, blockersAsked).map((blocker) => ({
+      nodes: all.slice(0, blockersAsked).flatMap((blocker) => (blocker ? [blocker] : [])).map((blocker) => ({
         number: blocker.number,
         url: urlOf(blocker),
         title: `Issue ${blocker.number}`,
@@ -716,6 +718,24 @@ describe("blocking links in a full sync (les-cabochons/ajour#1080)", () => {
     expect(blocked?.blockedBy).toEqual(many.map((number) => `https://github.com/acme/api/issues/${number}`));
     const restReads = calls.filter((call) => call.query.includes("nodes(ids") && !call.query.includes("subIssues("));
     expect(restReads.map((call) => call.variables.ids)).toEqual([["I_2"]]);
+  });
+
+  it("names each blocker the token can't see, so Ajour counts it as open", async () => {
+    gitHubWith([
+      { number: 1, assignee: "me" },
+      // 900 and 901 sit in a repository the token can't read.
+      { number: 2, parent: 1, blockedBy: [900, 3, 901] },
+      { number: 3, parent: 1, state: "CLOSED" },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    const blocked = result.items.find((item) => item.externalId === "acme/api#2");
+    expect(blocked?.blockedBy).toEqual([
+      "https://github.com/acme/api/issues/3",
+      "https://github.com/acme/api/issues/2#hidden-blocker-1",
+      "https://github.com/acme/api/issues/2#hidden-blocker-2",
+    ]);
   });
 
   it("reads no blocking links while no profile is on, and leaves them out", async () => {

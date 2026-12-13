@@ -356,8 +356,10 @@ GitHub's order. Ajour turns them into a spec's blocking order, Start / Then
 / Last. The sync's own read of each issue takes its first 20 blockers, so
 they cost no extra request; an issue with more gets the rest in one batched
 read after (GitHub allows 50). A blocker the sync doesn't return as an item
-comes as a context item, so Ajour knows whether it is closed. A blocker the
-token can't see is left out.
+comes as a context item, so Ajour knows whether it is closed. GitHub counts
+a blocker the token can't see, such as an issue in a private repository, but
+leaves it out of the list: the plugin sends one `<issue URL>#hidden-blocker-<n>`
+for each, with no context item, and Ajour counts it as open.
 
 A changed-since check reads no blocking links, and leaves `blockedBy` out:
 Ajour keeps the links it has until the next full sync. With no profile on,

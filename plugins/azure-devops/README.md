@@ -362,8 +362,8 @@ predecessors, the far ends of its Dependency links
 a spec's blocking order, Start / Then / Last. The links come with the work
 items the sync already reads; a predecessor the sync doesn't return is read
 200 at a time, one batch after another, fields only, and sent as a context
-item, so Ajour knows whether it is done. One the token can't read is left
-out.
+item, so Ajour knows whether it is done. One the token can't read is still
+named, by its address, with no context item: Ajour counts it as open.
 
 A changed-since check reads no blocking links, and leaves `blockedBy` out:
 Ajour keeps the links it has until the next full sync. With no profile on,

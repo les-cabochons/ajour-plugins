@@ -347,7 +347,7 @@ export function toCandidate(
     labels: toLabels(issue.labels?.nodes ?? []),
     // Only a read that asked for blockers sends them: without, Ajour keeps
     // the links it has.
-    ...(issue.blockedBy ? { blockedBy: blockerUrls(issue.blockedBy) } : {}),
+    ...(issue.blockedBy ? { blockedBy: blockerIds(issue.url, issue.blockedBy) } : {}),
     // Flat values for an Ajour that still reads them. A closed issue stays
     // selectable: Ajour archives done items and never stages them, and one
     // with source items reads a not-selectable candidate as a context item.
@@ -359,8 +359,17 @@ export function toCandidate(
 }
 
 /** A blocker page's URLs, once each, the ones the token can't see left out. */
-function blockerUrls(page: BlockerPage) {
-  return [...new Set(page.nodes.flatMap((blocker) => (blocker ? [blocker.url] : [])))].slice(0, MAX_BLOCKERS);
+/**
+ * An issue's blockers as source ids: the URLs of those the token can see,
+ * then one id per blocker it can't, which GitHub counts in `totalCount` but
+ * leaves out, such as an issue in a private repository. Ajour finds no item
+ * for those and counts them as open, so the issue still waits.
+ */
+function blockerIds(issueUrl: string, page: BlockerPage) {
+  const seen = [...new Set(page.nodes.flatMap((blocker) => (blocker ? [blocker.url] : [])))];
+  const hidden = Math.max(0, Math.min(page.totalCount, MAX_BLOCKERS) - seen.length);
+  const unseen = Array.from({ length: hidden }, (_, index) => `${issueUrl}#hidden-blocker-${index + 1}`);
+  return [...seen, ...unseen].slice(0, MAX_BLOCKERS);
 }
 
 function toContextItem(
@@ -671,7 +680,9 @@ function blockersQuery(features: IssueFeatures) {
  */
 async function fetchRestOfBlockers(client: GitHubClient, issues: GitHubIssue[], features: IssueFeatures) {
   const more = issues.filter(
-    (issue) => issue.blockedBy && issue.blockedBy.nodes.length >= BLOCKERS_PAGE && issue.blockedBy.totalCount > BLOCKERS_PAGE,
+    // Past the first page, whatever the page held: GitHub leaves out the
+    // blockers the token can't see, so a page can hold fewer than it asked.
+    (issue) => issue.blockedBy && issue.blockedBy.totalCount > BLOCKERS_PAGE,
   );
   const byId = new Map(more.map((issue) => [issue.id, issue]));
   const ids = [...byId.keys()];

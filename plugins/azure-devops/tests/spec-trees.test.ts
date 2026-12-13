@@ -533,7 +533,7 @@ describe("Azure DevOps blocking links (les-cabochons/ajour#1080)", () => {
       fixtureWith(
         workItem(1000, "Feature", mine),
         workItem(1001, "Product Backlog Item", {}, { parent: 1000 }),
-        workItem(1002, "Product Backlog Item", {}, { parent: 1000, predecessors: [1001, 5000, 5001] }),
+        workItem(1002, "Product Backlog Item", {}, { parent: 1000, predecessors: [1001, 5000, 5001, 5002] }),
         workItem(5000, "Product Backlog Item", { "System.State": "Closed" }),
         workItem(5001, "Bug"),
       ),
@@ -545,7 +545,8 @@ describe("Azure DevOps blocking links (les-cabochons/ajour#1080)", () => {
     expect(blockedBy).toEqual({
       "1000": [],
       "1001": [],
-      "1002": [sourceId(1001), sourceId(5000), sourceId(5001)],
+      // 5002 is one the token can't read: named, so Ajour counts it as open.
+      "1002": [sourceId(1001), sourceId(5000), sourceId(5001), `${ORGANIZATION_URL}/_workitems/edit/5002`],
     });
     expect(result.contextItems.map((item) => [item.externalId, item.stateDone])).toEqual([
       ["5000", true],
@@ -553,7 +554,7 @@ describe("Azure DevOps blocking links (les-cabochons/ajour#1080)", () => {
     ]);
     // The predecessors outside the sync come in one batch, fields only.
     const blockerReads = batches(requests).filter((batch) => batch.ids.includes(5000));
-    expect(blockerReads).toEqual([expect.objectContaining({ ids: [5000, 5001] })]);
+    expect(blockerReads).toEqual([expect.objectContaining({ ids: [5000, 5001, 5002] })]);
     expect(blockerReads[0]?.$expand).toBeUndefined();
   });
 

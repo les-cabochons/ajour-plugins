@@ -1115,7 +1115,8 @@ interface AzureBlockers {
  * `[]` for none. The candidates came with their links; a predecessor the
  * sync didn't read is read in batches, fields only, so its source id names
  * its project and Ajour learns whether it is done. One the token can't read
- * is left out. Returns those read, for the context items.
+ * is still named, by its address in the organization (or the connection's
+ * project), so Ajour counts it as open. Returns those read, for the context items.
  */
 async function attachBlockers(
   config: AzureDevOpsConnectionInput,
@@ -1146,10 +1147,11 @@ async function attachBlockers(
   syncContext.candidateItems.forEach((workItem, index) => {
     const blockedBy = getPredecessorIds(workItem).flatMap((id) => {
       const blocker = known.get(id);
-      const sourceId = blocker
-        ? resolveSourceId(config, blocker, localSourceIds)
-        : localSourceIds.get(id);
-      return sourceId ? [sourceId] : [];
+      return [
+        blocker
+          ? resolveSourceId(config, blocker, localSourceIds)
+          : (localSourceIds.get(id) ?? buildSourceUrl(config, { id })),
+      ];
     });
     syncContext.items[index]!.blockedBy = [...new Set(blockedBy)].slice(
       0,

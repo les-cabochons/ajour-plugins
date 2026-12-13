@@ -348,10 +348,14 @@ is open, in a repository the connection reads, and it is assigned to you, is
 the spec of an issue assigned to you (the nearest issue up its parents that
 is a spec), or was created by you. Ajour also sends the issues an agent
 created through its MCP server on the connection (`created`, ajour#1091):
-the plugin reads them by name, and each is in scope with its tree whatever
-the rules say, while its repository's rules are on. So a spec an agent just
-created stays in Backlog though it has no sub-issue yet, which a tree-top
-rule would need, and nobody has it.
+the plugin reads them by name, once (one assigned to you comes from the
+search, and a closed one also serves as the closed tracked issue Ajour
+archives), and each is in scope with its tree whatever the rules say, while
+its repository's rules are on. So a spec an agent just created stays in
+Backlog though it has no sub-issue yet, which a tree-top rule would need,
+and nobody has it. One GitHub forbids the token to read, as after an
+organization turns on SAML or an IP allow list, is left out like one it
+can't see.
 
 The plugin walks up the parents of your issues, then searches `author:@me`
 for your open issues: narrowed to the specs' labels when every rule is a
@@ -377,7 +381,8 @@ it as done.
 Every tree comes whole or the sync fails, since Ajour reads an issue missing
 from a full sync as one that left its tree, and archives it. So the sync
 fails, and applies nothing, when a read of a parent or of one of your specs
-fails for any reason but the token not seeing the issue; when the trees hold
+fails for any reason but the token not seeing the issue (GitHub answering
+it not found or forbidden); when the trees hold
 more than 2,000 issues to return (open, or closed and tracked); when they
 hold more than 10,000 issues read, closed ones included; when the result is
 too large for Ajour; or when more than 1,000 open issues you created match a
@@ -463,7 +468,8 @@ set to Read and write.
 A failed create says whether GitHub may have made the issue. A failed lookup,
 or GitHub answering the create with errors, means it didn't. When no answer
 confirmed the create, because the request failed on its way, the connection
-dropped, or GitHub answered with a 5xx or something unreadable, the error
+dropped, or GitHub answered with a 5xx, something unreadable, or an answer
+that doesn't name the new issue, the error
 carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
 before creating it again. A sub-issue link that wasn't confirmed is named as
 possibly missing.

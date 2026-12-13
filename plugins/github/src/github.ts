@@ -255,7 +255,8 @@ export class GitHubClient {
       throw new Error(`GitHub: ${errors.map((error) => error.message).join(" ")}`);
     }
     if (!data) {
-      throw new Error("GitHub returned no data.");
+      // A mutation's answer with no data and no errors confirms nothing.
+      throw new Unconfirmed("GitHub returned no data.");
     }
     return data;
   }

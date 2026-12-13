@@ -245,6 +245,11 @@ describe("createIssue (ajour#1091)", () => {
         throw new Error("socket hang up");
       },
     ],
+    // An answer with no errors that doesn't name the issue confirms nothing.
+    ["an answer with null data", () => new PartialAnswer(null, [])],
+    ["an answer without createIssue", () => ({})],
+    ["an answer whose createIssue has no issue", () => ({ createIssue: { issue: null } })],
+    ["an answer whose issue has no URL", () => ({ createIssue: { issue: { id: "I_12", number: 12 } } })],
   ])("says GitHub may have created the issue after %s to the create", async (_, failCreate) => {
     stubGitHub((call) => (call.query.includes("createIssue") ? failCreate() : { repository: { id: "R_api" } }));
 

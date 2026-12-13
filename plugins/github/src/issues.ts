@@ -486,6 +486,13 @@ function ownerOf(issue: Partial<Pick<GitHubIssue, "assignees">>, viewerLogin?: s
   return clamp(first.name?.trim() || first.login, 240) || undefined;
 }
 
+/**
+ * The most an issue's `owner/repo#n` or its repository's name takes, as
+ * Ajour's sync schemas allow (ajour#1091). GitHub's longest name, 140
+ * characters, fits whole: a cut one names no issue and no repository.
+ */
+const MAX_REFERENCE_LENGTH = 400;
+
 function clamp(value: string, max: number) {
   const trimmed = value.trim();
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 3).trimEnd()}...`;
@@ -507,12 +514,12 @@ export function toCandidate(
     connectionLabel: connection.label,
     tenantLabel: connection.tenantLabel,
     sourceId: issue.url,
-    externalId: clamp(`${repository}#${issue.number}`, 120),
+    externalId: clamp(`${repository}#${issue.number}`, MAX_REFERENCE_LENGTH),
     sourceUrl: issue.url,
     title: clamp(issue.title, 240) || `#${issue.number}`,
     ...(note ? { note } : {}),
     description: describeIssueBody(issue.body),
-    projectName: clamp(repository, 120),
+    projectName: clamp(repository, MAX_REFERENCE_LENGTH),
     workItemType: typeOf(issue),
     state,
     stateCategory,
@@ -565,7 +572,7 @@ function toContextItem(
   const parent = parentSourceId ?? issue.parent?.url;
   return {
     sourceId: issue.url,
-    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, 120),
+    externalId: clamp(`${issue.repository.nameWithOwner}#${issue.number}`, MAX_REFERENCE_LENGTH),
     sourceUrl: issue.url,
     title: clamp(issue.title, 240) || `#${issue.number}`,
     workItemType: typeOf(issue),
@@ -715,8 +722,9 @@ async function searchAssignedIssues(client: GitHubClient, connectionId: string, 
  *   repository it still reads (see `deletedIssue`), and any other failure
  *   fails it, so the check never counts a part of its list as the whole.
  * - `unseen`: a spec tree's read skips an issue, or a repository, the token
- *   can't see (null, or NOT_FOUND), and any other failure fails the sync, so
- *   a tree never drops out because GitHub failed to answer once.
+ *   can't see (null, NOT_FOUND, or FORBIDDEN, as when an organization turns
+ *   on SAML or an IP allow list), and any other failure fails the sync, so a
+ *   tree never drops out because GitHub failed to answer once.
  */
 type SkipUnread = "any" | "deleted" | "unseen";
 
@@ -790,8 +798,8 @@ function deletedIssue(
 
 /**
  * Whether a batched read's error says only that the token can't see one of
- * its issues: NOT_FOUND on `i<n>` (the repository) or `i<n>.issue`, for an
- * alias of the batch that answered null there.
+ * its issues: NOT_FOUND or FORBIDDEN on `i<n>` (the repository) or
+ * `i<n>.issue`, for an alias of the batch that answered null there.
  */
 function unseenIssue(
   error: GraphQLError,
@@ -799,7 +807,8 @@ function unseenIssue(
   batchSize: number,
 ) {
   const [alias, field, ...rest] = error.path ?? [];
-  if (error.type !== "NOT_FOUND" || rest.length > 0 || (field !== undefined && field !== "issue")) return false;
+  if (error.type !== "NOT_FOUND" && error.type !== "FORBIDDEN") return false;
+  if (rest.length > 0 || (field !== undefined && field !== "issue")) return false;
   const index = typeof alias === "string" ? /^i(\d+)$/.exec(alias)?.[1] : undefined;
   if (index === undefined || Number(index) >= batchSize) return false;
   const entry = data[alias as string];
@@ -997,19 +1006,31 @@ async function fetchSpecTrees(
     if (issue.state === "OPEN" && repositoryInScope(config, issue.repository.nameWithOwner)) specs.set(issue.url, issue);
   };
 
-  // The issues Ajour created, in the repositories whose rules are on.
+  // The issues Ajour created, in the repositories whose rules are on. An
+  // assigned one came with the search; the rest are read by name, once: a
+  // closed one goes back as read, so the lookup of closed tracked issues
+  // doesn't read it again.
+  const refKey = (repository: string, number: number) => `${repository.toLowerCase()}#${number}`;
+  const assignedByRef = new Map(assigned.map((issue) => [refKey(issue.repository.nameWithOwner, issue.number), issue]));
   const createdRefs = new Map<string, IssueRef>();
+  const created: GitHubIssue[] = [];
   for (const sourceId of scope.created ?? []) {
     const ref = parseIssueUrl(config, sourceId) ?? parseIssueKey(sourceId);
-    if (ref && repositoryInScope(config, ref.repository) && rulesFor(scope, ref.repository).length > 0) {
-      createdRefs.set(`${ref.repository.toLowerCase()}#${ref.number}`, ref);
-    }
+    if (!ref || !repositoryInScope(config, ref.repository) || rulesFor(scope, ref.repository).length === 0) continue;
+    const key = refKey(ref.repository, ref.number);
+    const fromSearch = assignedByRef.get(key);
+    if (fromSearch) created.push(fromSearch);
+    else createdRefs.set(key, ref);
   }
-  for (const issue of await fetchIssues(client, [...createdRefs.values()], features, { skip: "unseen" })) {
-    if (rulesFor(scope, issue.repository.nameWithOwner).length > 0) addSpec(issue);
+  created.push(...(await fetchIssues(client, [...createdRefs.values()], features, { skip: "unseen" })));
+  const closedCreated = new Map<string, GitHubIssue>();
+  for (const issue of created) {
+    if (rulesFor(scope, issue.repository.nameWithOwner).length === 0) continue;
+    if (issue.state === "OPEN") addSpec(issue);
+    else closedCreated.set(issue.url, issue);
   }
   // A server without sub-issues has no trees to walk: the created issues stand alone.
-  if (!features.subIssues) return { issues: [...specs.values()], subIssues };
+  if (!features.subIssues) return { issues: [...new Map([...specs, ...closedCreated]).values()], subIssues };
 
   // Up the parents of each assigned issue to its nearest spec.
   const known = new Map(assigned.map((issue) => [issue.url, issue]));
@@ -1083,7 +1104,7 @@ async function fetchSpecTrees(
     }
     level = next;
   }
-  return { issues: [...members.values()], subIssues };
+  return { issues: [...new Map([...members, ...closedCreated]).values()], subIssues };
 }
 
 /**

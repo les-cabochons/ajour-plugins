@@ -75,6 +75,24 @@ interface CreatedIssue {
   repository: { nameWithOwner: string };
 }
 
+/**
+ * The issue a create's answer names. An answer without errors that doesn't
+ * name it whole confirms nothing: GitHub may have created the issue.
+ */
+function confirmedIssue(answer: { createIssue?: { issue?: Partial<CreatedIssue> | null } | null }): CreatedIssue {
+  const issue = answer.createIssue?.issue;
+  if (
+    !issue ||
+    typeof issue.id !== "string" ||
+    typeof issue.number !== "number" ||
+    typeof issue.url !== "string" ||
+    typeof issue.repository?.nameWithOwner !== "string"
+  ) {
+    throw new UnconfirmedWriteError("GitHub's answer doesn't name the issue.");
+  }
+  return issue as CreatedIssue;
+}
+
 /** Refuses what GitHub can't take before anything is asked of it. */
 function requireCreatable(config: GitHubConfig, request: BacklogCreateItemRequest) {
   const repository = request.sourceProject.trim();
@@ -149,8 +167,8 @@ export async function createIssue(
 
   let issue: CreatedIssue;
   try {
-    issue = (
-      await client.mutation<{ createIssue: { issue: CreatedIssue } }>(CREATE_MUTATION, {
+    issue = confirmedIssue(
+      await client.mutation<{ createIssue?: { issue?: Partial<CreatedIssue> | null } | null }>(CREATE_MUTATION, {
         input: {
           repositoryId: repo.id,
           title: request.title,
@@ -159,8 +177,8 @@ export async function createIssue(
           ...(found.assignee ? { assigneeIds: [found.assignee.id] } : {}),
           ...(issueTypeId ? { issueTypeId } : {}),
         },
-      })
-    ).createIssue.issue;
+      }),
+    );
   } catch (error) {
     if (error instanceof UnconfirmedWriteError) {
       throw new UnconfirmedWriteError(

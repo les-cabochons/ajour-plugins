@@ -74,9 +74,9 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
-  it("declares that a sync sends blocking links, and rejects a flag that isn't an object (ajour#1080)", () => {
-    expect(validManifest.capabilities.connector.blockers).toEqual({});
-    for (const blockers of [true, [], "yes"]) {
+  it("declares that a sync sends blocking links and a settle writes them, and rejects a flag that isn't an object (ajour#1080, ajour#1093)", () => {
+    expect(validManifest.capabilities.connector.blockers).toEqual({ write: true });
+    for (const blockers of [true, [], "yes", { write: "yes" }]) {
       const manifest = cloneManifest();
       manifest.capabilities.connector.blockers = blockers;
       expect(() => assertConnectorPluginManifest(manifest)).toThrow(/blockers/);
@@ -103,8 +103,9 @@ describe("connector manifest packaging contract", () => {
       changedSince: {},
       // A spec's whole tree joins with a profile on (ajour#1076).
       specTrees: {},
-      // Issue dependencies, read with a profile on (ajour#1080).
-      blockers: {},
+      // Issue dependencies, read with a profile on (ajour#1080), linked and
+      // unlinked on the settle write and on a create (ajour#1093).
+      blockers: { write: true },
       // Issues and sub-issues an agent creates, behind Create work items (ajour#1091).
       createItem: {},
     });

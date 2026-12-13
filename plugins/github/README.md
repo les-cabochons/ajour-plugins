@@ -430,6 +430,19 @@ answers the query with "Field 'blockedBy' doesn't exist", and the plugin
 syncs without them, remembering it for the connection until it restarts.
 Reading dependencies needs only read access to issues.
 
+It also declares `blockers.write` (les-cabochons/ajour#1093), so an agent's
+`set_blockers` and a create's `blocked_by` change an issue's "Blocked by"
+links. `writeSettle` takes `addBlockedBy` and `removeBlockedBy`, the URLs of
+the blockers, in the connection's GitHub. One query looks up every blocker
+and the issue's own first 100 blockers before anything is written: a blocker
+to link that GitHub doesn't have fails the settle with nothing changed, and
+a link the issue already has, or lacks, is left as it is. A hidden blocker
+(`#hidden-blocker-<n>`) can't be named to GitHub, so a write that names one
+is refused. Each link is then its own `addBlockedBy` or `removeBlockedBy`
+mutation, after labels and before a state change; one GitHub refuses fails
+the settle, naming it. Linking needs write access to issues, and no REST
+endpoint.
+
 ### Activity
 
 The manifest declares `activity`, so Ajour's backlog peek lists an issue's
@@ -465,6 +478,12 @@ open. The plugin never deletes an issue. A new issue stays in Ajour's backlog
 after the next full sync, since Ajour keeps the issues it created and sends
 them with every full sync (see Spec trees). It needs the Issues permission
 set to Read and write.
+
+Blockers the create links (`blockedBy`, ajour#1093) are looked up in their
+own query before the create, so one GitHub doesn't have creates nothing, and
+linked after the sub-issue link, one `addBlockedBy` each, as a settle links
+them. A link GitHub refuses, or doesn't confirm, keeps the issue and is
+named in `missing`.
 
 A failed create says whether GitHub may have made the issue. A failed lookup,
 or GitHub answering the create with errors, means it didn't. When no answer

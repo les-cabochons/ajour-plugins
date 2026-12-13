@@ -298,6 +298,9 @@ export function assertConnectorPluginManifest(manifest) {
   const blockers = manifest.capabilities.connector?.blockers;
   if (blockers !== undefined) {
     assertRecord(blockers, "Connector manifest capabilities.connector.blockers");
+    if (blockers.write !== undefined && typeof blockers.write !== "boolean") {
+      throw new Error("Connector manifest capabilities.connector.blockers.write must be a boolean.");
+    }
   }
 
   // Issue descriptions Ajour syncs, and with `write`, writes back.

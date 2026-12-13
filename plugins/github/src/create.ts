@@ -1,7 +1,8 @@
 import { repositoryInScope, type GitHubConfig } from "./config.ts";
 import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
 import { GitHubClient, splitRepository, UnconfirmedWriteError } from "./github.ts";
-import { requireIssueRef } from "./issues.ts";
+import { missingBlockers, planBlockers, writeBlockers, type BlockerPlan } from "./blockers.ts";
+import { parseIssueUrl, requireIssueRef } from "./issues.ts";
 
 /*
  * Creates an issue for an agent (ajour#1091). Every lookup comes first, in
@@ -10,7 +11,9 @@ import { requireIssueRef } from "./issues.ts";
  * create with nothing created. `createIssue` then sets the title, body,
  * labels, assignee and type at once. Linking the parent is a second
  * mutation: when it fails, the issue stays, and the result names the link
- * as missing, so the agent doesn't create the issue again. Every call is a
+ * as missing, so the agent doesn't create the issue again. Its blockers
+ * (ajour#1093) are looked up before the create and linked after it the
+ * same way, as a settle links them. Every call is a
  * GraphQL mutation or query, on the endpoint the plugin already uses.
  *
  * A failed create says whether GitHub may have made the issue: a plain
@@ -164,6 +167,9 @@ export async function createIssue(
   if (parentRef && !parentId) {
     throw new Error(`GitHub could not find issue ${parentRef.repository}#${parentRef.number}.`);
   }
+  const blockers: BlockerPlan | undefined = request.blockedBy?.length
+    ? await planBlockers(client, (id) => parseIssueUrl(config, id), { add: request.blockedBy, remove: [] })
+    : undefined;
 
   let issue: CreatedIssue;
   try {
@@ -208,6 +214,7 @@ export async function createIssue(
       missing.push(reason.length <= MISSING_MAX ? reason : `${reason.slice(0, MISSING_MAX - 3).trimEnd()}...`);
     }
   }
+  if (blockers) missing.push(...missingBlockers(await writeBlockers(client, issue.id, blockers), MISSING_MAX));
   return {
     sourceId: issue.url,
     externalId: `${issue.repository.nameWithOwner}#${issue.number}`,

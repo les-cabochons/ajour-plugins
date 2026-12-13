@@ -10,6 +10,7 @@ import type {
   ConnectorSettleWriteResult,
   ConnectorSyncWorkItem,
 } from "./contract.ts";
+import { blockerWriteError, planBlockers, writeBlockers } from "./blockers.ts";
 import { describeIssueBody } from "./description.ts";
 import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
 import { anySpecRule, isSpec, rulesFor, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
@@ -1385,8 +1386,8 @@ export async function listIssueSettleStates(config: GitHubConfig, sourceId: stri
 }
 
 /**
- * Renames the issue, assigns it, adds and removes labels, then opens or
- * closes it. A priority alone writes nothing: GitHub issues have none. All
+ * Renames the issue, assigns it, adds and removes labels and blockers,
+ * then opens or closes it. A priority alone writes nothing: GitHub issues have none. All
  * go through GraphQL mutations, so the write needs no REST endpoint, and
  * none that Review pull requests gates.
  */
@@ -1410,6 +1411,14 @@ export async function writeIssueSettle(
     request.addLabels?.length || request.removeLabels?.length
       ? await resolveLabels(client, ref, issue, request.addLabels ?? [], request.removeLabels ?? [])
       : undefined;
+  const blockers =
+    request.addBlockedBy?.length || request.removeBlockedBy?.length
+      ? await planBlockers(client, (id) => parseIssueUrl(config, id), {
+          issue: ref,
+          add: request.addBlockedBy ?? [],
+          remove: request.removeBlockedBy ?? [],
+        })
+      : undefined;
   if (request.title !== undefined && request.title !== issue.title) {
     try {
       issue = (
@@ -1425,6 +1434,10 @@ export async function writeIssueSettle(
   }
   if (assignees) await writeAssignees(client, issue, assignees);
   if (labels) await writeLabels(client, issue, labels);
+  if (blockers) {
+    const failed = await writeBlockers(client, issue.id, blockers);
+    if (failed.length > 0) throw blockerWriteError(failed);
+  }
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
     try {

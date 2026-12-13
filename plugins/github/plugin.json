@@ -14,6 +14,7 @@
       "title": { "write": true },
       "changedSince": {},
       "specTrees": {},
+      "blockers": {},
       "comments": { "maxLength": 65536 },
       "processProfiles": [
         {

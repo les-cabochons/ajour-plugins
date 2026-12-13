@@ -171,6 +171,15 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
+  it("declares that a sync sends blocking links, and rejects a flag that isn't an object (ajour#1080)", () => {
+    expect(validManifest.capabilities.connector.blockers).toEqual({});
+    for (const blockers of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.blockers = blockers;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/blockers/);
+    }
+  });
+
   it("declares the assign capability and rejects a non-boolean one", () => {
     expect(validManifest.capabilities.connector.assign).toBe(true);
 

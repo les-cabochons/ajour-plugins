@@ -74,12 +74,21 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
-  it("declares issues as a connector with settle, assignees, written descriptions, titles and labels, comments, activity, changed since and spec trees, and pull requests as a code host", () => {
+  it("declares that a sync sends blocking links, and rejects a flag that isn't an object (ajour#1080)", () => {
+    expect(validManifest.capabilities.connector.blockers).toEqual({});
+    for (const blockers of [true, [], "yes"]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.blockers = blockers;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/blockers/);
+    }
+  });
+
+  it("declares issues as a connector with settle, assignees, written descriptions, titles and labels, comments, activity, changed since, spec trees and blocking links, and pull requests as a code host", () => {
     const { connector, ...rest } = cloneManifest().capabilities;
     const { processProfiles: _profiles, ...flags } = connector;
     expect(flags).toEqual({
       settle: true,
-      // Each issue's first assignee, assignee search, and assignee writes (ajour#1082).
+      // Each issue's assignees, assignee search, and assignee writes (ajour#1082).
       assign: true,
       description: { write: true, maxLength: 65536 },
       // Titles write through the settle write (ajour#1094). GitHub takes 256
@@ -94,6 +103,8 @@ describe("connector manifest packaging contract", () => {
       changedSince: {},
       // A spec's whole tree joins with a profile on (ajour#1076).
       specTrees: {},
+      // Issue dependencies, read with a profile on (ajour#1080).
+      blockers: {},
     });
     expect(rest).toEqual({ codeHost: {} });
   });

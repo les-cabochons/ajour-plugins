@@ -32,7 +32,8 @@
       "labels": { "write": true },
       "activity": {},
       "changedSince": {},
-      "specTrees": {}
+      "specTrees": {},
+      "blockers": {}
     },
     "codeHost": {}
   },

@@ -490,6 +490,11 @@ export interface ConnectorImportCandidateInput {
   otherAssignees?: ConnectorPerson[];
   /** With `connector.labels`: the item's labels, at most 100; `color` is six hex digits without "#". */
   labels?: { name: string; color?: string }[];
+  /**
+   * With `connector.blockers`: the URLs of the issues that block it, at most
+   * 100, `[]` for none. Left out when the sync didn't read them.
+   */
+  blockedBy?: string[];
   priority?: ConnectorPriorityLevel;
   originalEstimateHours?: number;
   remainingEstimateHours?: number;

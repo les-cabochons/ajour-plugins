@@ -294,6 +294,12 @@ export function assertConnectorPluginManifest(manifest) {
     assertRecord(specTrees, "Connector manifest capabilities.connector.specTrees");
   }
 
+  // Each item's blocking links (ajour#1080).
+  const blockers = manifest.capabilities.connector?.blockers;
+  if (blockers !== undefined) {
+    assertRecord(blockers, "Connector manifest capabilities.connector.blockers");
+  }
+
   // Issue descriptions Ajour syncs, and with `write`, writes back.
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {

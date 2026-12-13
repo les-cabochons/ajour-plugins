@@ -359,7 +359,11 @@ read after (GitHub allows 50). A blocker the sync doesn't return as an item
 comes as a context item, so Ajour knows whether it is closed. GitHub counts
 a blocker the token can't see, such as an issue in a private repository, but
 leaves it out of the list: the plugin sends one `<issue URL>#hidden-blocker-<n>`
-for each, with no context item, and Ajour counts it as open.
+for each, with no context item, and Ajour counts it as open. Where GitHub
+has `issueDependenciesSummary`, whose `blockedBy` counts the open blockers,
+the plugin sends only as many as are open, so a closed hidden blocker holds
+nothing; a server without it answers "Field 'issueDependenciesSummary'
+doesn't exist", and the plugin names every hidden blocker.
 
 A changed-since check reads no blocking links, and leaves `blockedBy` out:
 Ajour keeps the links it has until the next full sync. With no profile on,

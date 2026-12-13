@@ -26,6 +26,8 @@ interface FakeIssue {
   parent?: number;
   /** The issues that block it, in GitHub's order (les-cabochons/ajour#1080). */
   blockedBy?: number[];
+  /** How many of its blockers the token can't see are closed. */
+  hiddenClosed?: number;
 }
 
 /** GitHub refuses a GraphQL query that could ask for more nodes than this. */
@@ -72,6 +74,8 @@ function gitHubWith(
   const childrenOf = (issue: FakeIssue) => children.get(issue.number) ?? [];
   /** The `blockedBy(first:)` of the query being answered, or undefined when it asks for none. */
   let blockersAsked: number | undefined;
+  /** Whether the query being answered asks for `issueDependenciesSummary`. */
+  let summaryAsked = false;
   const blockers = (issue: FakeIssue) => {
     // A blocker the fake doesn't hold is one the token can't see: GitHub
     // counts it but leaves it out of the nodes.
@@ -88,6 +92,13 @@ function gitHubWith(
         issueType: blocker.type ? { name: blocker.type } : null,
       })),
     };
+  };
+  /** GitHub's count of the open blockers, the ones the token can't see included. */
+  const openBlockers = (issue: FakeIssue) => {
+    const all = (issue.blockedBy ?? []).map((number) => byNumber.get(number));
+    const openSeen = all.filter((blocker) => blocker && (blocker.state ?? "OPEN") === "OPEN").length;
+    const hidden = all.filter((blocker) => !blocker).length;
+    return openSeen + hidden - (issue.hiddenClosed ?? 0);
   };
   const related = (issue: FakeIssue) => ({
     number: issue.number,
@@ -108,6 +119,7 @@ function gitHubWith(
     parent: issue.parent ? related(byNumber.get(issue.parent)!) : null,
     subIssuesSummary: { total: childrenOf(issue).length },
     ...(blockersAsked !== undefined ? { blockedBy: blockers(issue) } : {}),
+    ...(summaryAsked ? { issueDependenciesSummary: { blockedBy: openBlockers(issue) } } : {}),
   });
   const search = (found: FakeIssue[]) => ({
     search: { issueCount: found.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: found.map(full) },
@@ -115,6 +127,7 @@ function gitHubWith(
   const respond = (call: GraphQLCall) => {
     const asked = /blockedBy\(first:\s*(\d+)\)/.exec(call.query)?.[1];
     blockersAsked = asked === undefined ? undefined : Number(asked);
+    summaryAsked = call.query.includes("issueDependenciesSummary");
     const nodes = nodesAskedFor(call);
     if (nodes > MAX_NODES) {
       return new PartialAnswer(null, [
@@ -736,6 +749,48 @@ describe("blocking links in a full sync (les-cabochons/ajour#1080)", () => {
       "https://github.com/acme/api/issues/2#hidden-blocker-1",
       "https://github.com/acme/api/issues/2#hidden-blocker-2",
     ]);
+  });
+
+  it("names only as many blockers the token can't see as GitHub counts open", async () => {
+    gitHubWith([
+      { number: 1, assignee: "me" },
+      // Of 900, 901 and 902, which the token can't read, one is closed.
+      { number: 2, parent: 1, blockedBy: [900, 3, 901, 902], hiddenClosed: 1 },
+      { number: 3, parent: 1 },
+      // All of this one's hidden blockers are closed: it waits on nothing hidden.
+      { number: 4, parent: 1, blockedBy: [903], hiddenClosed: 1 },
+    ]);
+
+    const result = await syncIssues(config, connection, [], { specTrees });
+
+    const blockedBy = Object.fromEntries(result.items.map((item) => [item.externalId, item.blockedBy]));
+    expect(blockedBy["acme/api#2"]).toEqual([
+      "https://github.com/acme/api/issues/3",
+      "https://github.com/acme/api/issues/2#hidden-blocker-1",
+      "https://github.com/acme/api/issues/2#hidden-blocker-2",
+    ]);
+    expect(blockedBy["acme/api#4"]).toEqual([]);
+  });
+
+  it("names every hidden blocker on a server whose issues have no dependency counts", async () => {
+    const server = buildGitHubConfig(pluginConnection({}, { id: "connection-ghes-1080-summary" }));
+    gitHubWith(
+      [
+        { number: 1, assignee: "me" },
+        { number: 2, parent: 1, blockedBy: [900], hiddenClosed: 1 },
+      ],
+      {
+        answer: (call, answered) =>
+          call.query.includes("issueDependenciesSummary")
+            ? new PartialAnswer(null, [{ message: "Field 'issueDependenciesSummary' doesn't exist on type 'Issue'" }])
+            : answered(),
+      },
+    );
+
+    const result = await syncIssues(server, connection, [], { specTrees });
+
+    const blocked = result.items.find((item) => item.externalId === "acme/api#2");
+    expect(blocked?.blockedBy).toEqual(["https://github.com/acme/api/issues/2#hidden-blocker-1"]);
   });
 
   it("reads no blocking links while no profile is on, and leaves them out", async () => {

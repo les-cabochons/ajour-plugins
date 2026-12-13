@@ -1112,11 +1112,14 @@ interface AzureBlockers {
 
 /**
  * Puts each candidate's predecessors on it as `blockedBy`, by source id,
- * `[]` for none. The candidates came with their links; a predecessor the
- * sync didn't read is read in batches, fields only, so its source id names
- * its project and Ajour learns whether it is done. One the token can't read
- * is still named, by its address in the organization (or the connection's
- * project), so Ajour counts it as open. Returns those read, for the context items.
+ * `[]` for none, its first 100 only, as Ajour keeps them. The candidates
+ * came with their links; a predecessor the sync didn't read is read in
+ * batches, fields only, so its source id names its project and Ajour learns
+ * whether it is done. Those reads count against `MAX_TREE_READS` with the
+ * rest of the sync's: past it, and for one the token can't read, the
+ * predecessor is still named, by its address in the organization (or the
+ * connection's project), so Ajour counts it as open. Returns those read,
+ * for the context items.
  */
 async function attachBlockers(
   config: AzureDevOpsConnectionInput,
@@ -1125,8 +1128,15 @@ async function attachBlockers(
 ): Promise<AzureBlockers> {
   const known = new Map(syncContext.allItems);
   for (const workItem of syncContext.candidateItems) known.set(workItem.id, workItem);
-  const wanted = new Set(syncContext.candidateItems.flatMap(getPredecessorIds));
-  const missing = [...wanted].filter((id) => !known.has(id));
+  const predecessorsOf = new Map(
+    syncContext.candidateItems.map((workItem) => [
+      String(workItem.id),
+      [...new Set(getPredecessorIds(workItem))].slice(0, MAX_BLOCKERS),
+    ]),
+  );
+  const wanted = new Set([...predecessorsOf.values()].flat());
+  const readsLeft = Math.max(0, MAX_TREE_READS - syncContext.allItems.size);
+  const missing = [...wanted].filter((id) => !known.has(id)).slice(0, readsLeft);
   // A batch at a time, so many predecessors never burst.
   const fetched: AzureWorkItem[] = [];
   for (const chunk of chunkValues(missing, BATCH_SIZE)) {
@@ -1144,20 +1154,20 @@ async function attachBlockers(
   const stateInfo = new Map(
     await describeWorkItemStates(syncContext.resolver, fetched),
   );
-  syncContext.candidateItems.forEach((workItem, index) => {
-    const blockedBy = getPredecessorIds(workItem).flatMap((id) => {
-      const blocker = known.get(id);
-      return [
-        blocker
-          ? resolveSourceId(config, blocker, localSourceIds)
-          : (localSourceIds.get(id) ?? buildSourceUrl(config, { id })),
-      ];
-    });
-    syncContext.items[index]!.blockedBy = [...new Set(blockedBy)].slice(
-      0,
-      MAX_BLOCKERS,
-    );
-  });
+  for (const item of syncContext.items) {
+    const predecessors = predecessorsOf.get(item.externalId);
+    if (!predecessors) continue;
+    item.blockedBy = [
+      ...new Set(
+        predecessors.map((id) => {
+          const blocker = known.get(id);
+          return blocker
+            ? resolveSourceId(config, blocker, localSourceIds)
+            : (localSourceIds.get(id) ?? buildSourceUrl(config, { id }));
+        }),
+      ),
+    ];
+  }
   return { ids: [...wanted], workItems, stateInfo };
 }
 

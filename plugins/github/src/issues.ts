@@ -114,6 +114,8 @@ interface GitHubIssue {
   subIssuesSummary?: { total: number } | null;
   /** The issues that block it: read only while a process profile is on. */
   blockedBy?: BlockerPage;
+  /** How many of them are open, those the token can't see included. */
+  issueDependenciesSummary?: { blockedBy: number } | null;
 }
 
 /**
@@ -170,6 +172,8 @@ interface IssueFeatures {
   subIssues: boolean;
   /** Issue dependencies: `blockedBy` (les-cabochons/ajour#1080). */
   dependencies: boolean;
+  /** `issueDependenciesSummary`, which counts the open blockers. */
+  dependencySummary: boolean;
 }
 
 /** What one read asks for: the server's features, and whether it reads blockers. */
@@ -189,7 +193,7 @@ function readOf(features: IssueFeatures, blockers: boolean): IssueRead {
  */
 const featuresByConnection = new Map<string, IssueFeatures>();
 
-const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true, dependencies: true };
+const ALL_FEATURES: IssueFeatures = { types: true, subIssues: true, dependencies: true, dependencySummary: true };
 
 function typeField(features: IssueFeatures) {
   return features.types ? "issueType { name }" : "";
@@ -204,6 +208,7 @@ function syncFields(features: IssueRead) {
   ${typeField(features)}
   ${features.subIssues ? `parent { ${relatedFields(features)} parent { url } } subIssuesSummary { total }` : ""}
   ${features.blockers ? `blockedBy(first: ${BLOCKERS_PAGE}) { totalCount nodes { ${blockerFields(features)} } }` : ""}
+  ${features.blockers && features.dependencySummary ? "issueDependenciesSummary { blockedBy }" : ""}
 `;
 }
 
@@ -238,10 +243,12 @@ function featuresWithout(features: IssueFeatures, error: unknown): IssueFeatures
     subIssues:
       features.subIssues && !["parent", "subIssues", "subIssuesSummary"].some((field) => missing.has(field)),
     dependencies: features.dependencies && !missing.has("blockedBy"),
+    dependencySummary: features.dependencySummary && !missing.has("issueDependenciesSummary"),
   };
   return next.types === features.types &&
     next.subIssues === features.subIssues &&
-    next.dependencies === features.dependencies
+    next.dependencies === features.dependencies &&
+    next.dependencySummary === features.dependencySummary
     ? null
     : next;
 }
@@ -347,7 +354,9 @@ export function toCandidate(
     labels: toLabels(issue.labels?.nodes ?? []),
     // Only a read that asked for blockers sends them: without, Ajour keeps
     // the links it has.
-    ...(issue.blockedBy ? { blockedBy: blockerIds(issue.url, issue.blockedBy) } : {}),
+    ...(issue.blockedBy
+      ? { blockedBy: blockerIds(issue.url, issue.blockedBy, issue.issueDependenciesSummary?.blockedBy) }
+      : {}),
     // Flat values for an Ajour that still reads them. A closed issue stays
     // selectable: Ajour archives done items and never stages them, and one
     // with source items reads a not-selectable candidate as a context item.
@@ -358,16 +367,21 @@ export function toCandidate(
   };
 }
 
-/** A blocker page's URLs, once each, the ones the token can't see left out. */
 /**
  * An issue's blockers as source ids: the URLs of those the token can see,
  * then one id per blocker it can't, which GitHub counts in `totalCount` but
  * leaves out, such as an issue in a private repository. Ajour finds no item
- * for those and counts them as open, so the issue still waits.
+ * for those and counts them as open, so the issue still waits. With `open`,
+ * GitHub's count of the open blockers, and every blocker the token can see
+ * read, only the open ones it can't see are named: a closed one would hold
+ * the issue forever.
  */
-function blockerIds(issueUrl: string, page: BlockerPage) {
+function blockerIds(issueUrl: string, page: BlockerPage, open?: number) {
   const seen = [...new Set(page.nodes.flatMap((blocker) => (blocker ? [blocker.url] : [])))];
-  const hidden = Math.max(0, Math.min(page.totalCount, MAX_BLOCKERS) - seen.length);
+  const gap = Math.max(0, Math.min(page.totalCount, MAX_BLOCKERS) - seen.length);
+  const openSeen = new Set(page.nodes.flatMap((blocker) => (blocker?.state === "OPEN" ? [blocker.url] : []))).size;
+  const hidden =
+    open !== undefined && page.totalCount <= MAX_BLOCKERS ? Math.min(gap, Math.max(0, open - openSeen)) : gap;
   const unseen = Array.from({ length: hidden }, (_, index) => `${issueUrl}#hidden-blocker-${index + 1}`);
   return [...seen, ...unseen].slice(0, MAX_BLOCKERS);
 }

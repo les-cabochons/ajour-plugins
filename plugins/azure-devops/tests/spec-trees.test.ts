@@ -558,6 +558,55 @@ describe("Azure DevOps blocking links (les-cabochons/ajour#1080)", () => {
     expect(blockerReads[0]?.$expand).toBeUndefined();
   });
 
+  it("reads only an item's first 100 predecessors, the ones Ajour keeps", async () => {
+    const predecessors = Array.from({ length: 150 }, (_, index) => 5000 + index);
+    const { requests } = serveFixture(
+      fixtureWith(
+        workItem(1000, "Feature", mine),
+        workItem(1001, "Product Backlog Item", {}, { parent: 1000, predecessors }),
+        ...predecessors.map((id) => workItem(id, "Bug")),
+      ),
+    );
+
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+
+    const item = result.items.find((candidate) => candidate.externalId === "1001");
+    expect(item?.blockedBy).toEqual(predecessors.slice(0, 100).map(sourceId));
+    const blockerReads = batches(requests).filter((batch) => batch.ids.some((id) => id >= 5000));
+    expect(blockerReads.map((batch) => batch.ids)).toEqual([predecessors.slice(0, 100)]);
+    expect(result.contextItems).toHaveLength(100);
+  });
+
+  it("stops reading predecessors once the sync has read 10,000 work items, and names the rest as open", async () => {
+    // 101 PBIs with 100 predecessors each outside the sync: 10,100 to read, past what's left of 10,000.
+    const tree = featureTree(1000, 101, 0);
+    const pbis = tree.slice(1).map((item, pbi) => ({
+      ...item,
+      predecessors: Array.from({ length: 100 }, (_, index) => 100_000 + pbi * 100 + index),
+    }));
+    const blockers = pbis.flatMap((item) => item.predecessors.map((id) => workItem(id, "Bug")));
+    const { requests } = serveFixture(fixtureWith(tree[0]!, ...pbis, ...blockers));
+
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
+
+    const blockerIds = batches(requests)
+      .flatMap((batch) => batch.ids)
+      .filter((id) => id >= 100_000);
+    const treeReads = batches(requests)
+      .filter((batch) => batch.$expand === "Relations")
+      .reduce((count, batch) => count + batch.ids.length, 0);
+    expect(blockerIds.length + treeReads).toBeLessThanOrEqual(10_000);
+    expect(blockerIds.length).toBeGreaterThan(9_000);
+    expect(new Set(blockerIds).size).toBe(blockerIds.length);
+    // The last PBI's predecessors weren't read: named by address, so Ajour counts them open.
+    const last = result.items.find((item) => item.externalId === String(pbis.at(-1)!.id));
+    expect(last?.blockedBy).toHaveLength(100);
+    expect(last?.blockedBy?.at(-1)).toBe(`${ORGANIZATION_URL}/_workitems/edit/${pbis.at(-1)!.predecessors.at(-1)}`);
+    // The first PBI's were: named in their project.
+    const first = result.items.find((item) => item.externalId === String(pbis[0]!.id));
+    expect(first?.blockedBy?.[0]).toBe(sourceId(100_000));
+  });
+
   it("reads no blocking links while no profile is on, and leaves them out", async () => {
     const { requests } = serveFixture(
       fixtureWith(workItem(1, "Product Backlog Item", mine, { predecessors: [2] }), workItem(2, "Bug")),

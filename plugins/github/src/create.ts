@@ -168,7 +168,12 @@ export async function createIssue(
     throw new Error(`GitHub could not find issue ${parentRef.repository}#${parentRef.number}.`);
   }
   const blockers: BlockerPlan | undefined = request.blockedBy?.length
-    ? await planBlockers(client, (id) => parseIssueUrl(config, id), { add: request.blockedBy, remove: [] })
+    ? await planBlockers(
+        client,
+        (id) => parseIssueUrl(config, id),
+        (repository) => repositoryInScope(config, repository),
+        { add: request.blockedBy, remove: [] },
+      )
     : undefined;
 
   let issue: CreatedIssue;

@@ -9,6 +9,9 @@ export interface IssueRef {
 /** Reads an issue URL of the connection's GitHub instance, as `parseIssueUrl` does. */
 export type IssueUrlReader = (sourceId: string) => IssueRef | null;
 
+/** Whether the connection syncs the repository, as `repositoryInScope` says. */
+export type RepositoryScope = (repository: string) => boolean;
+
 /*
  * Blocker writes (ajour#1093): an issue's "blocked by" dependencies, linked
  * and unlinked by the URLs Ajour's sync names them by. Every lookup comes
@@ -91,10 +94,19 @@ type Lookups = Record<string, { issue: { id: string; blockedBy?: { nodes: ({ id:
 export async function planBlockers(
   client: GitHubClient,
   readUrl: IssueUrlReader,
+  inScope: RepositoryScope,
   { issue, add, remove }: { issue?: IssueRef; add: readonly string[]; remove: readonly string[] },
 ): Promise<BlockerPlan> {
   const refs = [...add, ...remove].map((sourceId) => blockerRef(readUrl, sourceId));
   if (refs.length === 0) return { add: [], remove: [] };
+  // A link to an issue the connection doesn't sync would point at an item
+  // Ajour never shows. An existing one can still go.
+  const outside = refs.slice(0, add.length).find((ref) => !inScope(ref.repository));
+  if (outside) {
+    throw new Error(
+      `${nameOf(outside)} is outside the repositories this connection syncs, so Ajour can't link it: Ajour wouldn't show it.`,
+    );
+  }
   const variables: Record<string, unknown> = {};
   refs.forEach((ref, index) => {
     const [owner, name] = splitRepository(ref.repository);
@@ -175,13 +187,24 @@ export async function writeBlockers(
 
 /**
  * What a settle's failed links say, as one error: the links GitHub refused
- * and those it didn't confirm, and whether the settle's other changes went
- * through, as they do before any link.
+ * and those it didn't confirm, the planned links that went through, and
+ * whether the settle's other changes, its title, state, assignees or
+ * labels, went through, as they do before any link.
  */
-export function blockerWriteError(failures: readonly BlockerFailure[], othersLanded: boolean) {
+export function blockerWriteError(plan: BlockerPlan, failures: readonly BlockerFailure[], othersLanded: boolean) {
   const refused = failures.filter((failure) => !failure.unconfirmed);
   const unconfirmed = failures.filter((failure) => failure.unconfirmed);
   const names = (list: readonly BlockerFailure[]) => list.map((failure) => failure.name).join(", ");
+  const landed = (kind: BlockerFailure["kind"]) =>
+    plan[kind]
+      .filter((blocker) => !failures.some((failure) => failure.kind === kind && failure.name === blocker.name))
+      .map((blocker) => blocker.name);
+  const linked = landed("add");
+  const unlinked = landed("remove");
+  const links = [
+    linked.length > 0 ? `blocked by ${linked.join(", ")}` : "",
+    unlinked.length > 0 ? `no longer blocked by ${unlinked.join(", ")}` : "",
+  ].filter(Boolean);
   const sentences = [
     refused.length > 0
       ? `GitHub refused to change what blocks the issue (${names(refused)}): ${refused[0]!.detail}`
@@ -189,6 +212,7 @@ export function blockerWriteError(failures: readonly BlockerFailure[], othersLan
     unconfirmed.length > 0
       ? `GitHub didn't confirm the change to what blocks the issue (${names(unconfirmed)}), so it may have made it: ${unconfirmed[0]!.detail}`
       : "",
+    links.length > 0 ? `The other links went through: the issue is now ${links.join(", and ")}` : "",
     othersLanded ? "The settle's other changes went through; the next sync shows them." : "",
   ];
   return new Error(sentences.filter(Boolean).map((sentence) => sentence.replace(/[.\s]*$/, ".")).join(" "));

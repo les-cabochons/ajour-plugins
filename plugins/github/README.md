@@ -436,12 +436,15 @@ links. `writeSettle` takes `addBlockedBy` and `removeBlockedBy`, the URLs of
 the blockers, in the connection's GitHub. One query looks up every blocker
 and the issue's own first 100 blockers before anything is written: a blocker
 to link that GitHub doesn't have fails the settle with nothing changed, and
-a link the issue already has, or lacks, is left as it is. A hidden blocker
+a link the issue already has, or lacks, is left as it is. A blocker to link
+must be in a repository the connection syncs, since Ajour wouldn't show it
+otherwise; a link to one outside can still be removed. A hidden blocker
 (`#hidden-blocker-<n>`) can't be named to GitHub, so a write that names one
 is refused. Each link is then its own `addBlockedBy` or `removeBlockedBy`
 mutation, after every other change of the settle, so a link GitHub refuses
 holds none of them back. The settle then fails, naming the links GitHub
-refused or didn't confirm, and saying the other changes went through.
+refused or didn't confirm and the links that went through, and saying
+whether its other changes, title, state, assignees or labels, went through.
 Linking needs write access to issues, and no REST endpoint.
 
 ### Activity

@@ -159,7 +159,7 @@ describe("blocker writes on a settle (ajour#1093)", () => {
     });
 
     await expect(settled).rejects.toThrow(
-      /^GitHub refused to change what blocks the issue \(acme\/api#4\): .*more than 50 times\. The settle's other changes went through; the next sync shows them\.$/,
+      /^GitHub refused to change what blocks the issue \(acme\/api#4\): .*more than 50 times\. The other links went through: the issue is now blocked by acme\/api#5\. The settle's other changes went through; the next sync shows them\.$/,
     );
     expect(calls.map((call) => /updateIssue\(|closeIssue\(|addBlockedBy/.exec(call.query)?.[0]).filter(Boolean)).toEqual([
       "updateIssue(",
@@ -167,6 +167,45 @@ describe("blocker writes on a settle (ajour#1093)", () => {
       "addBlockedBy",
       "addBlockedBy",
     ]);
+  });
+
+  it("names the links that went through when only links were written", async () => {
+    stubDependencies({
+      link: (_kind, blocker, issueId) =>
+        blocker === "I_4" ? new Error("Cannot block an issue more than 50 times.") : { issue: { id: issueId } },
+    });
+
+    const error = await writeIssueSettle(config, {
+      sourceId: url(7),
+      addBlockedBy: [url(4), url(5)],
+      removeBlockedBy: [url(3)],
+    }).catch((caught: Error) => caught);
+
+    expect(String(error)).toMatch(
+      /\(acme\/api#4\): .*more than 50 times\. The other links went through: the issue is now blocked by acme\/api#5, and no longer blocked by acme\/api#3\.$/,
+    );
+    expect(String(error)).not.toContain("other changes");
+  });
+
+  it("refuses to link an issue of a repository outside the connection, before looking any up", async () => {
+    const scoped = buildGitHubConfig(pluginConnection({ include: "acme/api" }));
+    const { calls } = stubDependencies();
+
+    await expect(
+      writeIssueSettle(scoped, { sourceId: url(7), addBlockedBy: ["https://github.com/acme/legacy/issues/3"] }),
+    ).rejects.toThrow(
+      "acme/legacy#3 is outside the repositories this connection syncs, so Ajour can't link it: Ajour wouldn't show it.",
+    );
+    expect(calls.map(what)).toEqual(["read"]);
+  });
+
+  it("still unlinks a blocker of a repository outside the connection", async () => {
+    const scoped = buildGitHubConfig(pluginConnection({ include: "acme/api" }));
+    const { calls } = stubDependencies();
+
+    await writeIssueSettle(scoped, { sourceId: url(7), removeBlockedBy: ["https://github.com/acme/legacy/issues/3"] });
+
+    expect(calls.map(what)).toEqual(["read", "b0: repository"]);
   });
 
   it("says a link GitHub didn't confirm may have been made, without blaming the token", async () => {
@@ -197,6 +236,20 @@ describe("blocker links on a create (ajour#1093)", () => {
       { issueId: "I_12", blockingIssueId: "I_3" },
       { issueId: "I_12", blockingIssueId: "I_4" },
     ]);
+  });
+
+  it("creates nothing when a blocker is outside the connection's repositories", async () => {
+    const scoped = buildGitHubConfig(pluginConnection({ include: "acme/api" }));
+    const { calls } = stubDependencies();
+
+    await expect(
+      createIssue(scoped, {
+        sourceProject: "acme/api",
+        title: "Render",
+        blockedBy: ["https://github.com/acme/legacy/issues/3"],
+      }),
+    ).rejects.toThrow("acme/legacy#3 is outside the repositories this connection syncs");
+    expect(calls.filter((call) => call.query.includes("mutation"))).toEqual([]);
   });
 
   it("creates nothing when a blocker isn't there", async () => {

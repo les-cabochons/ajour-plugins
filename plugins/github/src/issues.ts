@@ -1414,11 +1414,12 @@ export async function writeIssueSettle(
       : undefined;
   const blockers =
     request.addBlockedBy?.length || request.removeBlockedBy?.length
-      ? await planBlockers(client, (id) => parseIssueUrl(config, id), {
-          issue: ref,
-          add: request.addBlockedBy ?? [],
-          remove: request.removeBlockedBy ?? [],
-        })
+      ? await planBlockers(
+          client,
+          (id) => parseIssueUrl(config, id),
+          (repository) => repositoryInScope(config, repository),
+          { issue: ref, add: request.addBlockedBy ?? [], remove: request.removeBlockedBy ?? [] },
+        )
       : undefined;
   if (request.title !== undefined && request.title !== issue.title) {
     try {
@@ -1457,13 +1458,11 @@ export async function writeIssueSettle(
   if (blockers) {
     const failed = await writeBlockers(client, issue.id, blockers);
     if (failed.length > 0) {
-      const steps = blockers.add.length + blockers.remove.length;
       const othersLanded =
-        failed.length < steps ||
         (request.title !== undefined && request.title !== read.issue.title) ||
         Boolean(assignees || labels) ||
         (target !== undefined && target !== stateOf(read.issue).state);
-      throw blockerWriteError(failed, othersLanded);
+      throw blockerWriteError(blockers, failed, othersLanded);
     }
   }
   return stateOf(issue);

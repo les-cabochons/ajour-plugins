@@ -481,8 +481,13 @@ export interface ConnectorImportCandidateInput {
   /** True for a closed issue. Ajour archives done items. */
   stateDone?: boolean;
   assignedTo?: string;
-  /** With `connector.assign`: the first assignee by login, or null for no one (ajour#1082). */
+  /**
+   * With `connector.assign`: the assignee Ajour shows and a settle replaces, by
+   * login, or null for no one (ajour#1082).
+   */
   assignee?: ConnectorPerson | null;
+  /** The issue's other assignees, which a settle keeps. */
+  otherAssignees?: ConnectorPerson[];
   /** With `connector.labels`: the item's labels, at most 100; `color` is six hex digits without "#". */
   labels?: { name: string; color?: string }[];
   priority?: ConnectorPriorityLevel;

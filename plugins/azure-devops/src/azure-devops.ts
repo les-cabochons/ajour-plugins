@@ -483,6 +483,12 @@ export interface AzureRequestInit {
   contentType?: string;
   /** The answer's type: `application/json` unless set, such as `image/svg+xml`. */
   accept?: string;
+  /**
+   * `manual` hands a redirect back as it is: the broker doesn't follow it,
+   * as it otherwise follows one on the same address. A create asks for it,
+   * since what a followed redirect answers isn't the create's answer.
+   */
+  redirect?: "manual";
   signal?: AbortSignal;
 }
 
@@ -547,6 +553,7 @@ export async function sendAzureDevOps(
           : {}),
       },
       ...(hasBody ? { body: init.body } : {}),
+      ...(init.redirect !== undefined ? { redirect: init.redirect } : {}),
       ...(init.signal !== undefined ? { signal: init.signal } : {}),
     });
   } catch (error) {

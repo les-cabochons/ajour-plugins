@@ -448,16 +448,23 @@ write).
 
 A failed create says whether Azure DevOps may have made the item, by one
 rule. It says Azure DevOps made nothing only when Azure DevOps itself refused
-the create, with a 4xx and its own JSON error, or when the plugin refused
-before sending it, such as for a parent it couldn't read. A required field
-Ajour doesn't set is named, as `Custom.Risk` and Azure DevOps's own rule
-message. Anything else may follow a create Azure DevOps made: any error from
-Ajour's broker, whatever its code, a sign-in page or a redirect, a 408 or a
-5xx, a lost connection or a timeout, a 4xx without Azure DevOps's JSON error,
-or an answer that doesn't name the new work item. Then the error carries
+the create, with a 4xx and its own JSON error, which names a `typeKey`, an
+`errorCode`, a `$id` or `customProperties.RuleValidationErrors`, or when the
+plugin refused before sending it, such as for a parent it couldn't read. A
+required field Ajour doesn't set is named, as `Custom.Risk` and Azure
+DevOps's own rule message. Anything else may follow a create Azure DevOps
+made: any error from Ajour's broker, whatever its code, a sign-in page or a
+redirect, a 408 or a 5xx, a lost connection or a timeout, a 4xx without
+Azure DevOps's own JSON error, such as a proxy's plain `message`, or an
+answer that doesn't name the new work item. Then the error carries
 `mayHaveStarted`, and Ajour tells the agent to look for it before creating
-it again. An answer that doesn't show the parent link
-names the link as possibly missing, with the new item.
+it again. The create asks the broker not to follow a redirect
+(`redirect: "manual"`), so what a followed redirect answers is never read as
+the create's answer. Once an answer names the new work item, the create
+returns it whatever fails after: an answer that doesn't show the parent link
+names the link as possibly missing, and one Ajour can't read all of gives
+the item its address in the project the create asked for, and says so in
+`missing`.
 
 ## Blocking links
 

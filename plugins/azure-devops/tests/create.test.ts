@@ -262,7 +262,14 @@ describe("createItem", () => {
   it("passes on any other refusal with Azure DevOps's message", async () => {
     stubAzure({
       answer: () =>
-        json({ message: "TF401347: Invalid tree name given for work item -1, field 'System.AreaPath'." }, 400),
+        json(
+          {
+            $id: "1",
+            message: "TF401347: Invalid tree name given for work item -1, field 'System.AreaPath'.",
+            typeKey: "WorkItemFieldInvalidTreeNameException",
+          },
+          400,
+        ),
     });
 
     await expect(
@@ -279,23 +286,66 @@ describe("createItem", () => {
 
   /*
    * The create's outcome, by one rule: "no" only when Azure DevOps itself
-   * refused it, with a 4xx and its own JSON error. Anything else may follow
-   * a create it made, so it is unconfirmed (`mayHaveStarted`). The plugin's
-   * refusals before it calls the broker are the tests after this table.
+   * refused it, with a 4xx and its own JSON error, which names a `typeKey`,
+   * an `errorCode`, a `$id` or `customProperties.RuleValidationErrors`.
+   * Anything else may follow a create it made, so it is unconfirmed
+   * (`mayHaveStarted`): a plain JSON `message` may come from a proxy. The
+   * plugin's refusals before it calls the broker are the tests after this
+   * table.
    */
   const brokerError = (code: string, message: string) => () => {
     throw Object.assign(new Error(message), { name: "AjourRequestError", code });
   };
   const OUTCOMES: [string, (request: RecordedHttpRequest) => ReturnType<typeof json>, "no" | "unknown"][] = [
-    ["a 400 with Azure DevOps's message", () => json({ message: "TF401347: Invalid tree name." }, 400), "no"],
-    ["a 401 with Azure DevOps's message", () => json({ message: "TF400813: Not authorized." }, 401), "no"],
-    ["a 403 with Azure DevOps's message", () => json({ message: "TF237111: No permission." }, 403), "no"],
-    ["a 404 with Azure DevOps's message", () => json({ message: "TF200016: No such project." }, 404), "no"],
     [
-      "a 400 naming only a required field",
-      () => json({ customProperties: { ReferenceName: "Custom.Risk", FieldStatusFlags: "required" } }, 400),
+      "a 400 with Azure DevOps's typeKey",
+      () => json({ message: "TF401347: Invalid tree name.", typeKey: "WorkItemFieldInvalidTreeNameException" }, 400),
       "no",
     ],
+    ["a 401 with Azure DevOps's errorCode", () => json({ message: "TF400813: Not authorized.", errorCode: 0 }, 401), "no"],
+    ["a 403 with Azure DevOps's $id", () => json({ $id: "1", message: "TF237111: No permission." }, 403), "no"],
+    [
+      "a 404 with Azure DevOps's typeKey",
+      () => json({ message: "TF200016: No such project.", typeKey: "ProjectDoesNotExistWithNameException" }, 404),
+      "no",
+    ],
+    [
+      "a 400 with rule validation errors",
+      () =>
+        json(
+          {
+            message: "TF401320: Rule Error for field Risk.",
+            customProperties: {
+              RuleValidationErrors: [{ fieldReferenceName: "Custom.Risk", fieldStatusFlags: "required" }],
+            },
+          },
+          400,
+        ),
+      "no",
+    ],
+    [
+      "a 400 naming only a required field, with Azure DevOps's typeKey",
+      () =>
+        json(
+          {
+            typeKey: "RuleValidationException",
+            customProperties: { ReferenceName: "Custom.Risk", FieldStatusFlags: "required" },
+          },
+          400,
+        ),
+      "no",
+    ],
+    [
+      "a 403 with only a generic JSON message, as a proxy blocks",
+      () => json({ message: "Blocked by response policy" }, 403),
+      "unknown",
+    ],
+    [
+      "a 400 naming a required field without Azure DevOps's error shape",
+      () => json({ customProperties: { ReferenceName: "Custom.Risk", FieldStatusFlags: "required" } }, 400),
+      "unknown",
+    ],
+    ["a 404 whose typeKey is empty", () => json({ message: "Not found", typeKey: "" }, 404), "unknown"],
     ["a 400 whose body isn't JSON", () => ({ status: 400, headers: {}, body: "<html>Bad Request</html>" }), "unknown"],
     ["a 401 with no body", () => ({ status: 401, headers: {}, body: "" }), "unknown"],
     ["a 403 whose JSON has no message", () => json({ error: "denied" }, 403), "unknown"],
@@ -345,6 +395,41 @@ describe("createItem", () => {
     }
   });
 
+  it("asks the broker not to follow a redirect on the create, and only there", async () => {
+    stubAzure();
+    const http = vi.spyOn(ajour, "http");
+
+    await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Product Backlog Item",
+      title: "Card form",
+      parentSourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/7`,
+    });
+
+    expect(http.mock.calls.map(([request]) => [request.method, "redirect" in request ? request.redirect : "follow"])).toEqual([
+      ["GET", "follow"],
+      ["POST", "manual"],
+    ]);
+  });
+
+  it("returns the created item when the rest of the answer can't be read, under the project it asked for", async () => {
+    // A lone surrogate can't be put in an address.
+    stubAzure({ answer: () => json(createdItem(42, { "System.TeamProject": "Merc\ud800ury" })) });
+
+    const result = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+    });
+
+    expect(result).toEqual({
+      sourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      externalId: "42",
+      url: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      missing: [expect.stringMatching(/^Ajour couldn't read all of Azure DevOps's answer for #42, so its address uses Mercury\. /)],
+    });
+  });
+
   it("returns the created item when the answer's relations aren't a list, with the parent link unconfirmed", async () => {
     stubAzure({ answer: () => json({ id: 42, fields: { "System.TeamProject": "Mercury" }, relations: {} }) });
 
@@ -381,14 +466,15 @@ describe("createItem", () => {
   it("creates nothing when the parent can't be read", async () => {
     const fake = stubAzure();
 
-    await expect(
-      createItem(pluginConnection(), {
-        sourceProject: "Mercury",
-        itemType: "Task",
-        title: "Card number field",
-        parentSourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/99`,
-      }),
-    ).rejects.toThrow("Azure DevOps couldn't read the parent #99, so it created nothing.");
+    const error = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Task",
+      title: "Card number field",
+      parentSourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/99`,
+    }).catch((caught: unknown) => caught);
+
+    expect((error as Error).message).toMatch(/^Azure DevOps couldn't read the parent #99, so it created nothing\./);
+    expect(error).not.toHaveProperty("mayHaveStarted");
     expect(creates(fake.requests)).toEqual([]);
   });
 
@@ -396,13 +482,14 @@ describe("createItem", () => {
     const withoutCreate = ["readBacklog", "editWorkItems"];
     const fake = stubAzure({ access: withoutCreate });
 
-    await expect(
-      createItem(pluginConnection({}, { access: withoutCreate }), {
-        sourceProject: "Mercury",
-        itemType: "Feature",
-        title: "Checkout v2",
-      }),
-    ).rejects.toThrow("Turn on Create work items (createWorkItems) for this connection");
+    const error = await createItem(pluginConnection({}, { access: withoutCreate }), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+    }).catch((caught: unknown) => caught);
+
+    expect((error as Error).message).toContain("Turn on Create work items (createWorkItems) for this connection");
+    expect(error).not.toHaveProperty("mayHaveStarted");
     expect(fake.requests).toEqual([]);
 
     await expect(
@@ -418,9 +505,12 @@ describe("createItem", () => {
   it("needs a work item type", async () => {
     const fake = stubAzure();
 
-    await expect(
-      createItem(pluginConnection(), { sourceProject: "Mercury", title: "Checkout v2" }),
-    ).rejects.toThrow("Azure DevOps needs a work item type");
+    const error = await createItem(pluginConnection(), { sourceProject: "Mercury", title: "Checkout v2" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((error as Error).message).toContain("Azure DevOps needs a work item type");
+    expect(error).not.toHaveProperty("mayHaveStarted");
     expect(fake.requests).toEqual([]);
   });
 });

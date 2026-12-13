@@ -108,18 +108,46 @@ function requiredFieldsOf(payload: unknown) {
   return fields;
 }
 
+/** Azure DevOps's own JSON error, as its REST API answers a refused request. */
+interface AzureErrorBody {
+  $id?: unknown;
+  typeKey?: unknown;
+  errorCode?: unknown;
+  message?: unknown;
+  customProperties?: { RuleValidationErrors?: unknown } | null;
+}
+
+/**
+ * Whether a failed answer's body is Azure DevOps's own JSON error: it names
+ * a `typeKey`, an `errorCode`, a `$id` or `customProperties.RuleValidationErrors`.
+ * A plain JSON `message` isn't enough, since a proxy in front of Azure DevOps
+ * can answer one after Azure DevOps made the item.
+ */
+function isAzureError(payload: unknown): payload is AzureErrorBody {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const body = payload as AzureErrorBody;
+  return (
+    (typeof body.typeKey === "string" && body.typeKey.trim() !== "") ||
+    typeof body.errorCode === "number" ||
+    (typeof body.$id === "string" && body.$id !== "") ||
+    Array.isArray(body.customProperties?.RuleValidationErrors)
+  );
+}
+
 /**
  * The error for a failed create, by one rule. A plain error, which says
  * Azure DevOps made nothing, comes only from Azure DevOps refusing the create
- * itself: a 4xx other than 408 whose body is its own JSON error, naming a
- * message or a required field. The plugin's refusals before it calls the
- * broker are plain errors too. Any other failure may follow a create Azure
- * DevOps made, so it is an `UnconfirmedCreateError`, and Ajour has the agent
- * look before creating the item again: any broker error whatever its code,
- * since the broker can refuse or drop an answer after it sent the request; a
- * 203 sign-in page or a redirect; a 408 or a 5xx; a network failure or a
- * timeout; a 4xx body that isn't Azure DevOps's JSON error; and a success
- * that doesn't name the new item.
+ * itself: a 4xx other than 408 whose body is its own JSON error
+ * (`isAzureError`). The plugin's refusals before it calls the broker are
+ * plain errors too. Any other failure may follow a create Azure DevOps made,
+ * so it is an `UnconfirmedCreateError`, and Ajour has the agent look before
+ * creating the item again: any broker error whatever its code, since the
+ * broker can refuse or drop an answer after it sent the request; a 203
+ * sign-in page or a redirect, which the create asks the broker to hand back
+ * rather than follow; a 408 or a 5xx; a network failure or a timeout; a 4xx
+ * body that isn't Azure DevOps's own JSON error, such as a proxy's message;
+ * and a success that doesn't name the new item. Once a success names the
+ * new item, nothing after it fails the create (`createAzureWorkItem`).
  */
 async function failedCreate(failure: { response: AzureResponse } | { thrown: unknown }, type: string, project: string) {
   if ("thrown" in failure) {
@@ -134,15 +162,18 @@ async function failedCreate(failure: { response: AzureResponse } | { thrown: unk
     );
   }
   if (status >= 400 && status < 500 && status !== 408) {
-    const payload = (await failure.response.json().catch(() => null)) as { message?: unknown } | null;
-    const message = typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : undefined;
-    const required = requiredFieldsOf(payload);
-    if (required.length > 0) {
-      return new Error(
-        `Azure DevOps requires ${required.join(", ")} on a new ${type} in ${project}, which Ajour doesn't set.${message ? ` ${message}` : ""}`,
-      );
+    const payload: unknown = await failure.response.json().catch(() => null);
+    if (isAzureError(payload)) {
+      const message =
+        typeof payload.message === "string" && payload.message.trim() ? payload.message.trim() : undefined;
+      const required = requiredFieldsOf(payload);
+      if (required.length > 0) {
+        return new Error(
+          `Azure DevOps requires ${required.join(", ")} on a new ${type} in ${project}, which Ajour doesn't set.${message ? ` ${message}` : ""}`,
+        );
+      }
+      return new Error(`Azure DevOps refused to create the ${type} in ${project} (${status})${message ? `: ${message}` : "."}`);
     }
-    if (message) return new Error(`Azure DevOps refused to create the ${type} in ${project} (${status}): ${message}`);
   }
   return new UnconfirmedCreateError(`Azure DevOps answered the create with ${status}, so it may have created the ${type}.`);
 }
@@ -204,18 +235,22 @@ export async function createAzureWorkItem(
     ...(parent ? [{ op: "add", path: "/relations/-", value: { rel: PARENT_LINK, url: parent.url } }] : []),
   ];
 
+  // Built before the send, so a name that can't go in an address refuses the
+  // create before anything is sent, and an answer that can't be read still
+  // leaves the new item an address: this one, up to its id.
+  const path = `/${encodeURIComponent(project)}/_apis/wit/workitems/$${encodeURIComponent(type)}`;
+  const addressUpToId = buildSourceUrl(config, { id: 0, fields: { "System.TeamProject": project } }).replace(/0$/, "");
+
   let response: AzureResponse;
   try {
-    response = await sendAzureDevOps(
-      config,
-      `/${encodeURIComponent(project)}/_apis/wit/workitems/$${encodeURIComponent(type)}`,
-      {
-        method: "POST",
-        query: { $expand: "relations", "api-version": "7.1" },
-        contentType: "application/json-patch+json",
-        body: JSON.stringify(operations),
-      },
-    );
+    response = await sendAzureDevOps(config, path, {
+      method: "POST",
+      query: { $expand: "relations", "api-version": "7.1" },
+      contentType: "application/json-patch+json",
+      body: JSON.stringify(operations),
+      // What a followed redirect answers isn't the create's answer.
+      redirect: "manual",
+    });
   } catch (thrown) {
     throw await failedCreate({ thrown }, type, project);
   }
@@ -230,24 +265,40 @@ export async function createAzureWorkItem(
   if (!created || typeof created !== "object" || !Number.isSafeInteger(created.id) || created.id <= 0) {
     throw new UnconfirmedCreateError(`Azure DevOps's answer doesn't name the new ${type}, so it may have created it.`);
   }
-  const answeredProject = created.fields?.["System.TeamProject"];
-  const address = buildSourceUrl(config, {
-    ...created,
-    fields: { ...created.fields, "System.TeamProject": typeof answeredProject === "string" ? answeredProject : project },
-  });
-
-  const missing: string[] = [];
-  if (parent && !linksParent(created, parent.id)) {
-    missing.push(
-      clamp(
-        `It may not be a child of #${parent.id}: Azure DevOps's answer doesn't show the parent link. Check #${created.id} in Azure DevOps.`,
-      ),
-    );
+  // Azure DevOps made the item: from here on, whatever fails, the create
+  // answers its id, and names what Ajour couldn't build in `missing`.
+  const id = created.id;
+  try {
+    const answeredProject = created.fields?.["System.TeamProject"];
+    const address = buildSourceUrl(config, {
+      ...created,
+      fields: { ...created.fields, "System.TeamProject": typeof answeredProject === "string" ? answeredProject : project },
+    });
+    const missing: string[] = [];
+    if (parent && !linksParent(created, parent.id)) {
+      missing.push(
+        clamp(
+          `It may not be a child of #${parent.id}: Azure DevOps's answer doesn't show the parent link. Check #${id} in Azure DevOps.`,
+        ),
+      );
+    }
+    return {
+      sourceId: address,
+      externalId: String(id),
+      url: address,
+      ...(missing.length > 0 ? { missing } : {}),
+    };
+  } catch (error) {
+    const address = `${addressUpToId}${id}`;
+    return {
+      sourceId: address,
+      externalId: String(id),
+      url: address,
+      missing: [
+        clamp(
+          `Ajour couldn't read all of Azure DevOps's answer for #${id}, so its address uses ${project}. ${errorText(error)}${parent ? ` It may not be a child of #${parent.id}.` : ""} Check #${id} in Azure DevOps.`,
+        ),
+      ],
+    };
   }
-  return {
-    sourceId: address,
-    externalId: String(created.id),
-    url: address,
-    ...(missing.length > 0 ? { missing } : {}),
-  };
 }

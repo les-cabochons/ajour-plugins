@@ -94,15 +94,20 @@ export const ISSUE_SETTLE_STATES: ConnectorSettleState[] = [
  * unassigns it with null. Ajour reads an issue's first assignee as its
  * own, so an issue that already has that one first is left as it is.
  */
-async function writeAssignee(client: GitHubClient, issue: GitHubIssue, login: string | null) {
+/**
+ * The assignee ids a settle sets, looked up before anything is written:
+ * undefined when the issue's first assignee is already that user.
+ */
+async function resolveAssignee(client: GitHubClient, issue: GitHubIssue, login: string | null) {
   const first = issue.assignees.nodes[0]?.login;
-  if (login === null ? first === undefined : first === login) return issue;
-  let assigneeIds: string[] = [];
-  if (login !== null) {
-    const user = (await client.query<{ user: { id: string } | null }>(USER_QUERY, { login })).user;
-    if (!user) throw new Error(`GitHub has no user "${login}".`);
-    assigneeIds = [user.id];
-  }
+  if (login === null ? first === undefined : first === login) return undefined;
+  if (login === null) return [];
+  const user = (await client.query<{ user: { id: string } | null }>(USER_QUERY, { login })).user;
+  if (!user) throw new Error(`GitHub has no user "${login}".`);
+  return [user.id];
+}
+
+async function writeAssignee(client: GitHubClient, issue: GitHubIssue, assigneeIds: string[]) {
   try {
     return (
       await client.query<{ updateIssue: { issue: GitHubIssue } }>(ASSIGN_MUTATION, { id: issue.id, assigneeIds })
@@ -114,17 +119,12 @@ async function writeAssignee(client: GitHubClient, issue: GitHubIssue, login: st
 }
 
 /**
- * Adds and removes labels by name (ajour#1082). Their ids come from the
- * issue's repository: a label to add that it doesn't have refuses the
- * write, and one to remove that it doesn't have is already gone.
+ * The ids of the labels to add and remove by name (ajour#1082), from the
+ * issue's repository, looked up before anything is written: a label to add
+ * that it doesn't have refuses the whole settle, and one to remove that it
+ * doesn't have is already gone.
  */
-async function writeLabels(
-  client: GitHubClient,
-  ref: IssueRef,
-  issue: GitHubIssue,
-  add: readonly string[],
-  remove: readonly string[],
-) {
+async function resolveLabels(client: GitHubClient, ref: IssueRef, add: readonly string[], remove: readonly string[]) {
   const names = [...add, ...remove];
   const [owner, name] = splitRepository(ref.repository);
   const variables: Record<string, unknown> = { owner, name };
@@ -140,8 +140,14 @@ async function writeLabels(
   if (missing) {
     throw new Error(`${ref.repository} has no label "${missing}". Create it in GitHub, or change the process profile.`);
   }
-  const addIds = add.map((label) => idOf(label)!);
-  const removeIds = remove.flatMap((label) => idOf(label) ?? []);
+  return { addIds: add.map((label) => idOf(label)!), removeIds: remove.flatMap((label) => idOf(label) ?? []) };
+}
+
+async function writeLabels(
+  client: GitHubClient,
+  issue: GitHubIssue,
+  { addIds, removeIds }: { addIds: string[]; removeIds: string[] },
+) {
   try {
     if (addIds.length) await client.query(ADD_LABELS_MUTATION, { id: issue.id, labelIds: addIds });
     if (removeIds.length) await client.query(REMOVE_LABELS_MUTATION, { id: issue.id, labelIds: removeIds });
@@ -1135,6 +1141,14 @@ export async function writeIssueSettle(
 
   const client = new GitHubClient(config.connectionId);
   let issue = await fetchIssue(client, ref);
+  // Every lookup comes before the first write, so a user or label GitHub
+  // doesn't have refuses the settle with nothing changed.
+  const assigneeIds =
+    request.assignee !== undefined ? await resolveAssignee(client, issue, request.assignee) : undefined;
+  const labels =
+    request.addLabels?.length || request.removeLabels?.length
+      ? await resolveLabels(client, ref, request.addLabels ?? [], request.removeLabels ?? [])
+      : undefined;
   if (request.title !== undefined && request.title !== issue.title) {
     try {
       issue = (
@@ -1148,10 +1162,8 @@ export async function writeIssueSettle(
       throw new Error(`GitHub could not rename the issue. The token needs write access to issues. ${detail}`);
     }
   }
-  if (request.assignee !== undefined) issue = await writeAssignee(client, issue, request.assignee);
-  if (request.addLabels?.length || request.removeLabels?.length) {
-    await writeLabels(client, ref, issue, request.addLabels ?? [], request.removeLabels ?? []);
-  }
+  if (assigneeIds) issue = await writeAssignee(client, issue, assigneeIds);
+  if (labels) await writeLabels(client, issue, labels);
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
     try {

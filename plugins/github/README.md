@@ -304,6 +304,12 @@ profile." The plugin never creates labels. A label to remove that the
 repository doesn't have is skipped. Like titles, it needs no REST endpoint
 and no new permission.
 
+`writeSettle` looks up the assignee and every label before it writes
+anything, so an unknown user or a missing label changes nothing on GitHub.
+GitHub has no single update for labels, an assignee and a state, so when a
+later write fails, the earlier ones stay: Ajour then shows the item's old
+labels and assignee until the next sync brings the new ones.
+
 ### Changed since
 
 The manifest declares `changedSince`, so between full syncs Ajour can ask for

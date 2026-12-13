@@ -581,6 +581,24 @@ describe("label and assignee writes (ajour#1082)", () => {
     );
   });
 
+  it("writes nothing, not the title, the assignee or the state, when a label to add is missing", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("label(name:")) return { repository: { l0: null } };
+      if (call.query.includes("user(login:")) return { user: { id: "U_bot" } };
+      return { repository: { issue: issue(7) } };
+    });
+    await expect(
+      writeIssueSettle(config, {
+        sourceId,
+        title: "New title",
+        assignee: "build-bot",
+        addLabels: ["ready-for-agent"],
+        state: "Closed",
+      }),
+    ).rejects.toThrow('acme/api has no label "ready-for-agent".');
+    expect(calls.filter((call) => call.query.includes("mutation"))).toEqual([]);
+  });
+
   it("assigns an issue to one person by login, or unassigns it, with updateIssue", async () => {
     const calls = stubGitHub((call) => {
       if (call.query.includes("updateIssue")) return { updateIssue: { issue: issue(7) } };

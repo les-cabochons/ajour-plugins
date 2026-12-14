@@ -113,7 +113,7 @@ interface AzureWiqlResponse {
   }>;
 }
 
-interface AzureWorkItemRelation {
+export interface AzureWorkItemRelation {
   rel?: string;
   url?: string;
 }
@@ -380,7 +380,7 @@ export function getProjectName(workItem: AzureWorkItem) {
   return normalizeDisplayValue(workItem.fields?.["System.TeamProject"]);
 }
 
-function parseRelatedWorkItemId(
+export function parseRelatedWorkItemId(
   relation: AzureWorkItemRelation | undefined,
 ): number | null {
   const url = relation?.url;
@@ -993,6 +993,11 @@ async function fetchWorkItemsInTurn(
   return items;
 }
 
+/** A JSON patch operation on a work item's links: add one at the end, or remove one by index. */
+export type AzureRelationOperation =
+  | { op: "add"; path: "/relations/-"; value: { rel: string; url: string } }
+  | { op: "remove"; path: `/relations/${number}` };
+
 /** Returns the updated work item, or undefined when there was nothing to write. */
 export async function updateAzureWorkItemFields(
   config: AzureDevOpsConnectionInput,
@@ -1004,14 +1009,23 @@ export async function updateAzureWorkItemFields(
    * the item is still at it, so a value built from what was read, such as
    * System.Tags, never overwrites a change made since.
    */
-  { atRevision }: { atRevision?: number } = {},
+  {
+    atRevision,
+    relations = [],
+  }: {
+    atRevision?: number;
+    /** Links to add and remove after the fields, such as blockers (ajour#1093). */
+    relations?: readonly AzureRelationOperation[];
+  } = {},
 ): Promise<AzureWorkItem | undefined> {
-  const operations: Array<{ op: string; path: string; value?: number | string }> =
-    Object.entries(fields).map(([fieldName, value]) =>
+  const operations: Array<{ op: string; path: string; value?: unknown }> = [
+    ...Object.entries(fields).map(([fieldName, value]) =>
       value === null
         ? { op: "remove", path: `/fields/${fieldName}` }
         : { op: "add", path: `/fields/${fieldName}`, value },
-    );
+    ),
+    ...relations,
+  ];
   if (operations.length === 0) {
     return undefined;
   }

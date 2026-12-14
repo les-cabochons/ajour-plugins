@@ -74,6 +74,13 @@ export class GitHubClient {
       accept?: string;
       /** An ETag from an earlier answer: GitHub answers 304 when nothing changed. */
       ifNoneMatch?: string;
+      /**
+       * `manual` hands a redirect back as it is: the broker doesn't follow
+       * it, since what a followed redirect answers isn't a write's answer
+       * (ajour#1092). The vendored SDK's type doesn't name it yet, so it
+       * goes in a spread, as Azure DevOps' create sends it.
+       */
+      redirect?: "manual";
     },
   ): Promise<GitHubResponse> {
     const hasBody = request.body !== undefined;
@@ -92,6 +99,7 @@ export class GitHubClient {
           ...(request.ifNoneMatch ? { "If-None-Match": request.ifNoneMatch } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
+        ...(request.redirect ? { redirect: request.redirect } : {}),
       });
     } catch (error) {
       throw new Error(`GitHub request failed: ${error instanceof Error ? error.message : "Network error"}`, { cause: error });
@@ -198,10 +206,15 @@ export class GitHubClient {
   }
 
   /**
-   * A GraphQL mutation. GitHub's errors in its answer, and a refusal such as
-   * a 401 or a 403, mean it made no change. An answer that never came, a 5xx
-   * or one that can't be read throws `UnconfirmedWriteError`: the mutation
-   * may have run.
+   * A GraphQL mutation, failed by one rule, as Azure DevOps' create has it
+   * (ajour#1092). A plain error, which says GitHub made no change, comes
+   * only from GitHub refusing the mutation itself: a 4xx other than 408
+   * whose body is GitHub's own JSON error (`isGitHubError`), or GraphQL
+   * errors with no data. Anything else may follow a change GitHub made, so
+   * it throws `UnconfirmedWriteError`: any broker error, a redirect, a 408 or
+   * a 5xx, a 4xx without GitHub's JSON error, such as a proxy's page, an
+   * answer that can't be read or isn't GitHub's envelope, errors beside data,
+   * and data without errors that the caller finds doesn't name its change.
    */
   async mutation<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
     return await this.answer<T>(query, variables, () => false, { write: true });
@@ -228,13 +241,20 @@ export class GitHubClient {
     const Unconfirmed = write ? UnconfirmedWriteError : Error;
     let response: GitHubResponse;
     try {
-      response = await this.send("graphql", { method: "POST", path: "/graphql", body: { query, variables } });
+      response = await this.send("graphql", {
+        method: "POST",
+        path: "/graphql",
+        body: { query, variables },
+        // A write asks for a redirect as it is, which confirms nothing.
+        ...(write ? { redirect: "manual" as const } : {}),
+      });
     } catch (error) {
       // A read's error stays as it is: callers read its cause, such as the broker's size limit.
       if (!write) throw error;
       throw new UnconfirmedWriteError(error instanceof Error ? error.message : "GitHub request failed.", { cause: error });
     }
 
+    if (write && !response.ok) throw await failedWrite(response);
     if (response.status === 401) {
       throw new Error("GitHub rejected the token. Check that it is valid and not expired.");
     }
@@ -255,7 +275,9 @@ export class GitHubClient {
     const data = payload.data;
     const errors = (payload.errors ?? []).filter((error) => !(data && allow(error, data)));
     if (errors.length) {
-      throw new Error(`GitHub: ${errors.map((error) => error.message).join(" ")}`);
+      // Errors beside data a mutation answered may follow a change it made.
+      const Failure = write && hasAnswer(data) ? Unconfirmed : Error;
+      throw new Failure(`GitHub: ${errors.map((error) => error.message).join(" ")}`);
     }
     if (!data) {
       // A mutation's answer with no data and no errors confirms nothing.
@@ -279,6 +301,44 @@ function isEnvelope<T>(payload: unknown): payload is GraphQLResponse<T> {
   return (
     errors === undefined ||
     (Array.isArray(errors) && errors.every((error) => isObject(error) && typeof error.message === "string"))
+  );
+}
+
+/** Whether any field of a GraphQL answer's data holds something. */
+const hasAnswer = (data: unknown) =>
+  isObject(data) && Object.values(data).some((value) => value !== null && value !== undefined);
+
+/**
+ * Whether a refused answer's body is GitHub's own JSON error: a `message`
+ * and the `documentation_url` GitHub's API names with it, or GraphQL
+ * `errors` with no data. A plain JSON `message` isn't enough, since a proxy
+ * in front of GitHub can answer one after GitHub made the change.
+ */
+function isGitHubError(payload: unknown) {
+  if (!isObject(payload)) return false;
+  if (typeof payload.message === "string" && typeof payload.documentation_url === "string") return true;
+  return isEnvelope(payload) && Array.isArray(payload.errors) && payload.errors.length > 0 && !hasAnswer(payload.data);
+}
+
+/**
+ * The error for a mutation GitHub didn't answer with success, by the rule
+ * `mutation` writes down: plain only for a 4xx other than 408 with GitHub's
+ * own JSON error.
+ */
+async function failedWrite(response: GitHubResponse): Promise<Error> {
+  const { status } = response;
+  if (status >= 400 && status < 500 && status !== 408) {
+    const payload: unknown = await response.json().catch(() => null);
+    if (isGitHubError(payload)) {
+      if (status === 401) return new Error("GitHub rejected the token. Check that it is valid and not expired.");
+      const message = isObject(payload) && typeof payload.message === "string" ? payload.message.trim() : "";
+      return new Error(`GitHub refused the request (${status})${message ? `: ${message}` : "."}`);
+    }
+  }
+  return new UnconfirmedWriteError(
+    status >= 300 && status < 400
+      ? `GitHub answered with a redirect (${status}), so nothing confirms what it did.`
+      : `GitHub answered with ${status}, so nothing confirms what it did.`,
   );
 }
 

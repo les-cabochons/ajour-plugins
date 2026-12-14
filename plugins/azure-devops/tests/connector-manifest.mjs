@@ -351,10 +351,11 @@ export function assertConnectorPluginManifest(manifest) {
     assertRecord(specTrees, "Connector manifest capabilities.connector.specTrees");
   }
 
-  // Each item's blocking links (ajour#1080).
+  // Each item's blocking links (ajour#1080), and whether a settle writes them (ajour#1093).
   const blockers = manifest.capabilities.connector?.blockers;
   if (blockers !== undefined) {
     assertRecord(blockers, "Connector manifest capabilities.connector.blockers");
+    assertOptionalBoolean(blockers.write, "Connector manifest capabilities.connector.blockers.write");
   }
 
   // Work items an agent creates, with an area and an iteration (ajour#1092).

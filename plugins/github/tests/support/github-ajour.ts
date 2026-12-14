@@ -113,10 +113,15 @@ export class StatusAnswer {
   constructor(readonly status: number) {}
 }
 
+/** An HTTP answer given whole, such as a redirect, a proxy's page or GitHub's own JSON error. */
+export class HttpAnswer {
+  constructor(readonly init: FakeResponseInit) {}
+}
+
 /**
  * GitHub's GraphQL endpoint answered by `handler`, which returns the `data`,
- * an Error for GraphQL `errors`, a `PartialAnswer`, a `StatusAnswer` or a
- * `RawAnswer`. REST answers `rest`
+ * an Error for GraphQL `errors`, a `PartialAnswer`, a `StatusAnswer`, an
+ * `HttpAnswer` or a `RawAnswer`. REST answers `rest`
  * when given, or `[]`.
  */
 export function stubGitHub(
@@ -132,6 +137,7 @@ export function stubGitHub(
     const data = handler(call);
     if (data instanceof PartialAnswer) return json({ data: data.data, errors: data.errors });
     if (data instanceof StatusAnswer) return json({ message: "Unavailable" }, data.status);
+    if (data instanceof HttpAnswer) return data.init;
     if (data instanceof RawAnswer) return json(data.body);
     return json(data instanceof Error ? { errors: [{ message: data.message }] } : { data });
   }, options);

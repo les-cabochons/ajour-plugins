@@ -8,6 +8,7 @@ import {
   type AzureWorkItem,
 } from "./azure-devops.ts";
 import { toAzureMarkdown } from "./comments.ts";
+import { checkBlockers, UnconfirmedWriteError, writeBlockers } from "./blockers.ts";
 import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
 import { markdownToHtml } from "./markdown-html.ts";
 import { organizationRootUrl } from "./pull-request-config.ts";
@@ -24,6 +25,13 @@ import { requireTagName } from "./settle.ts";
  *
  * A failed create says whether Azure DevOps may have made the item, by the
  * one rule `failedCreate` writes down.
+ *
+ * Blockers (`blockedBy`, ajour#1093) are checked before the create, so one
+ * from another organization creates nothing, and linked after it with
+ * `writeBlockers`, as a settle links them. A link Azure DevOps refuses, or
+ * one it doesn't confirm, keeps the item and is named in `missing`, each in
+ * its own words, apart from `parentLinked`, which says whether the answer
+ * shows the parent link.
  */
 
 /** The link type that makes the new item the parent's child. */
@@ -216,6 +224,8 @@ export async function createAzureWorkItem(
 ): Promise<BacklogCreateItemResult> {
   const type = request.itemType?.trim();
   if (!type) throw new Error("Azure DevOps needs a work item type to create an item, such as Feature.");
+  // The new item has no id yet: 0 matches no work item.
+  if (request.blockedBy?.length) checkBlockers(config, 0, { add: request.blockedBy });
   const parent = request.parentSourceId ? await readParent(config, request.parentSourceId) : undefined;
   // A child takes its parent's project, whatever Ajour last read of it.
   const project = parent?.project ?? request.sourceProject.trim();
@@ -268,6 +278,47 @@ export async function createAzureWorkItem(
   // Azure DevOps made the item: from here on, whatever fails, the create
   // answers its id, and names what Ajour couldn't build in `missing`.
   const id = created.id;
+  const answer = describeCreated(config, created, project, addressUpToId, parent);
+  const unlinked = request.blockedBy?.length ? await linkBlockers(config, id, request.blockedBy) : undefined;
+  return unlinked ? { ...answer, missing: [...(answer.missing ?? []), unlinked] } : answer;
+}
+
+/**
+ * Links the new item's blockers, and never throws: the item is made. The
+ * sentence `missing` takes when Azure DevOps refused the links or didn't
+ * confirm them, else undefined. Links already there need no update and
+ * count as made.
+ */
+async function linkBlockers(config: AzureDevOpsConnectionInput, id: number, blockedBy: readonly string[]) {
+  try {
+    await writeBlockers(config, id, { add: blockedBy });
+    return undefined;
+  } catch (error) {
+    const names = blockedBy.map((sourceId) => {
+      const blocker = parseAzureWorkItemId(sourceId, config.organizationUrl);
+      return blocker === null ? sourceId : `#${blocker}`;
+    });
+    const plural = names.length > 1;
+    const what =
+      error instanceof UnconfirmedWriteError
+        ? `It may not be blocked by ${names.join(", ")}: Azure DevOps didn't confirm the link${plural ? "s" : ""}.`
+        : `It isn't blocked by ${names.join(", ")}: Azure DevOps couldn't link ${plural ? "them" : "it"}.`;
+    return clamp(`${what} ${errorText(error)} Check #${id} in Azure DevOps.`);
+  }
+}
+
+/**
+ * The made item's address and id, with what its answer leaves unconfirmed
+ * in `missing`, and, with a parent, whether the answer shows its link.
+ */
+function describeCreated(
+  config: AzureDevOpsConnectionInput,
+  created: AzureWorkItem,
+  project: string,
+  addressUpToId: string,
+  parent: { id: number } | undefined,
+): BacklogCreateItemResult {
+  const id = created.id;
   try {
     const answeredProject = created.fields?.["System.TeamProject"];
     const answeredAddress = buildSourceUrl(config, {
@@ -285,7 +336,8 @@ export async function createAzureWorkItem(
         ),
       );
     }
-    if (parent && !linksParent(created, parent.id)) {
+    const parentLinked = parent ? linksParent(created, parent.id) : undefined;
+    if (parent && !parentLinked) {
       missing.push(
         clamp(
           `It may not be a child of #${parent.id}: Azure DevOps's answer doesn't show the parent link. Check #${id} in Azure DevOps.`,
@@ -297,6 +349,7 @@ export async function createAzureWorkItem(
       externalId: String(id),
       url: address,
       ...(missing.length > 0 ? { missing } : {}),
+      ...(parentLinked !== undefined ? { parentLinked } : {}),
     };
   } catch (error) {
     const address = `${addressUpToId}${id}`;
@@ -304,6 +357,7 @@ export async function createAzureWorkItem(
       sourceId: address,
       externalId: String(id),
       url: address,
+      ...(parent ? { parentLinked: false } : {}),
       missing: [
         clamp(
           `Ajour couldn't read all of Azure DevOps's answer for #${id}, so its address uses ${project}. ${errorText(error)}${parent ? ` It may not be a child of #${parent.id}.` : ""} Check #${id} in Azure DevOps.`,

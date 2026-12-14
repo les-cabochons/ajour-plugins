@@ -197,6 +197,9 @@ export interface ConnectorSettleWriteRequest {
   /** Tags to add and remove in System.Tags, with `connector.labels.write` (ajour#1082). */
   addLabels?: string[];
   removeLabels?: string[];
+  /** Predecessors' source ids to link and unlink, with `connector.blockers.write` (ajour#1093). */
+  addBlockedBy?: string[];
+  removeBlockedBy?: string[];
 }
 
 /** The item's values in Azure DevOps after the write. */
@@ -873,6 +876,8 @@ export interface BacklogCreateItemRequest {
   area?: string;
   /** An iteration path, whole or under the project. Absent: the parent's, else none (the project's root iteration). */
   iteration?: string;
+  /** The source ids of the work items that block it, linked after the create (ajour#1093). */
+  blockedBy?: string[];
 }
 
 export interface BacklogCreateItemResult {
@@ -883,4 +888,6 @@ export interface BacklogCreateItemResult {
   url?: string;
   /** The steps after the create that failed or that Azure DevOps didn't confirm, such as the parent link. */
   missing?: string[];
+  /** With a parent: whether Azure DevOps's answer shows the parent link (ajour#1093). */
+  parentLinked?: boolean;
 }

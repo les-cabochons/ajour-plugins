@@ -576,6 +576,9 @@ export interface ConnectorSettleWriteRequest {
   /** Label names to add and remove, with `connector.labels.write` (ajour#1082). */
   addLabels?: string[];
   removeLabels?: string[];
+  /** Blockers' issue URLs to link and unlink, with `connector.blockers.write` (ajour#1093). */
+  addBlockedBy?: string[];
+  removeBlockedBy?: string[];
 }
 
 /** A GitHub user as Ajour's person: `id` is the login. */
@@ -773,6 +776,8 @@ export interface BacklogCreateItemRequest {
   assignee?: string;
   /** Only "Open": GitHub creates issues open. */
   state?: string;
+  /** The URLs of the issues that block it, linked after the create (ajour#1093). */
+  blockedBy?: string[];
 }
 
 export interface BacklogCreateItemResult {
@@ -783,4 +788,6 @@ export interface BacklogCreateItemResult {
   url?: string;
   /** The steps after the create that failed, such as the sub-issue link. */
   missing?: string[];
+  /** With a parent: whether the sub-issue link was confirmed (ajour#1093). */
+  parentLinked?: boolean;
 }

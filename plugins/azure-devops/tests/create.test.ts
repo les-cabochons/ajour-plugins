@@ -93,6 +93,149 @@ function stubAzure({
 const creates = (requests: readonly RecordedHttpRequest[]) =>
   requests.filter((request) => request.method === "POST" && request.path.includes("/_apis/wit/workitems/$"));
 
+describe("blockers a create links (ajour#1093)", () => {
+  const blocker = (id: number) => `${ORGANIZATION_URL}/Mercury/_workitems/edit/${id}`;
+  const parentLink = { rel: "System.LinkTypes.Hierarchy-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/7` };
+
+  /** Azure DevOps after the create: #42 reads back with its parent link, and a PATCH answers `patch`. */
+  function stubLinks(
+    patch: () => ReturnType<typeof json> = () => json(createdItem(42, {}, [parentLink])),
+    links: unknown[] = [parentLink],
+  ) {
+    return installAjour((request) => {
+      if (request.method === "GET" && /\/_apis\/wit\/workitems\/7$/.test(request.path)) return json(PARENT);
+      if (request.method === "GET" && /\/_apis\/wit\/workitems\/42$/.test(request.path)) {
+        return json(createdItem(42, {}, links));
+      }
+      if (request.method === "PATCH" && /\/_apis\/wit\/workitems\/42$/.test(request.path)) return patch();
+      if (request.method === "POST") return json(createdItem(42, {}, [parentLink]));
+      return json({ message: `Unexpected ${request.method} ${request.path}` }, 500);
+    });
+  }
+  const create = (blockedBy: string[]) =>
+    createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Product Backlog Item",
+      title: "Card form",
+      parentSourceId: blocker(7),
+      blockedBy,
+    });
+
+  it("links them after the create, in one update at the revision it read, and says the parent link was made", async () => {
+    const fake = stubLinks();
+
+    const result = await create([blocker(9), blocker(10)]);
+
+    expect(result).toEqual({
+      sourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      externalId: "42",
+      url: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      parentLinked: true,
+    });
+    expect(fake.requests.map(label)).toEqual([
+      "GET /_apis/wit/workitems/7",
+      "POST /Mercury/_apis/wit/workitems/$Product%20Backlog%20Item",
+      "GET /_apis/wit/workitems/42",
+      "PATCH /_apis/wit/workitems/42",
+    ]);
+    const patch = JSON.parse(fake.requests[3]!.bodyText ?? "[]") as { op: string; path: string; value?: unknown }[];
+    expect(patch).toEqual(
+      expect.arrayContaining([
+        { op: "test", path: "/rev", value: 1 },
+        {
+          op: "add",
+          path: "/relations/-",
+          value: { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/9` },
+        },
+        {
+          op: "add",
+          path: "/relations/-",
+          value: { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/10` },
+        },
+      ]),
+    );
+  });
+
+  it("keeps the item it made when Azure DevOps refuses the links, naming them in missing, apart from the parent link", async () => {
+    stubLinks(() =>
+      json({ message: "TF201036: A circular link.", typeKey: "WorkItemLinkCircularException" }, 400),
+    );
+
+    const result = await create([blocker(9), blocker(10)]);
+
+    expect(result.externalId).toBe("42");
+    expect(result.parentLinked).toBe(true);
+    expect(result.missing).toHaveLength(1);
+    expect(result.missing![0]).toMatch(
+      /^It isn't blocked by #9, #10: Azure DevOps couldn't link them\. .+ Check #42 in Azure DevOps\.$/,
+    );
+  });
+
+  it.each([
+    ["an empty answer", () => ({ status: 200, headers: {}, body: "" })],
+    ["an answer that names another item", () => json(createdItem(43, {}, [parentLink]))],
+    ["an answer that isn't JSON", () => ({ status: 200, headers: {}, body: "{\"id\":4" })],
+    ["a 503", () => json({ message: "Service unavailable" }, 503)],
+    ["a 400 that isn't Azure DevOps's own error", () => json({ message: "Bad gateway request" }, 400)],
+    [
+      "a lost answer",
+      () => {
+        throw Object.assign(new Error("socket hang up"), { name: "AjourRequestError", code: "network" });
+      },
+    ],
+  ])("names the links as unconfirmed when the update answers with %s", async (_answer, patch) => {
+    stubLinks(patch);
+
+    const result = await create([blocker(9)]);
+
+    expect(result.externalId).toBe("42");
+    expect(result.missing).toEqual([
+      expect.stringMatching(
+        /^It may not be blocked by #9: Azure DevOps didn't confirm the link\. .+ Check #42 in Azure DevOps\.$/,
+      ),
+    ]);
+  });
+
+  it("counts a blocker already linked as linked, without an update", async () => {
+    const fake = stubLinks(undefined, [
+      parentLink,
+      { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/9` },
+    ]);
+
+    const result = await create([blocker(9)]);
+
+    expect(result.missing).toBeUndefined();
+    expect(fake.requests.filter((request) => request.method === "PATCH")).toEqual([]);
+  });
+
+  it("links to the organization root when the connection was saved with a project path", async () => {
+    const fake = stubLinks();
+
+    await createItem(pluginConnection({ organizationUrl: `${ORGANIZATION_URL}/Mercury` }), {
+      sourceProject: "Mercury",
+      itemType: "Product Backlog Item",
+      title: "Card form",
+      blockedBy: [blocker(9)],
+    });
+
+    const patch = fake.requests.find((request) => request.method === "PATCH");
+    expect(JSON.parse(patch?.bodyText ?? "[]")).toContainEqual({
+      op: "add",
+      path: "/relations/-",
+      value: { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/9` },
+    });
+  });
+
+  it("refuses a blocker from another organization before creating anything", async () => {
+    const fake = stubLinks();
+
+    await expect(create(["https://dev.azure.com/other/Mercury/_workitems/edit/9"])).rejects.toThrow(
+      /is not an Azure DevOps work item/,
+    );
+    expect(creates(fake.requests)).toEqual([]);
+  });
+});
+
 describe("createItem", () => {
   it("creates a spec at the project's root area with no iteration, its description as Markdown", async () => {
     const fake = stubAzure();
@@ -142,6 +285,7 @@ describe("createItem", () => {
       sourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
       externalId: "42",
       url: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      parentLinked: true,
     });
     expect(fake.requests.map(label)).toEqual([
       "GET /_apis/wit/workitems/7",
@@ -473,6 +617,7 @@ describe("createItem", () => {
       missing: [
         "It may not be a child of #7: Azure DevOps's answer doesn't show the parent link. Check #42 in Azure DevOps.",
       ],
+      parentLinked: false,
     });
   });
 
@@ -489,6 +634,7 @@ describe("createItem", () => {
     expect(result.missing).toEqual([
       "It may not be a child of #7: Azure DevOps's answer doesn't show the parent link. Check #42 in Azure DevOps.",
     ]);
+    expect(result.parentLinked).toBe(false);
   });
 
   it("creates nothing when the parent can't be read", async () => {

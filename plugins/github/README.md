@@ -430,6 +430,25 @@ answers the query with "Field 'blockedBy' doesn't exist", and the plugin
 syncs without them, remembering it for the connection until it restarts.
 Reading dependencies needs only read access to issues.
 
+It also declares `blockers.write` (les-cabochons/ajour#1093), so an agent's
+`set_blockers` and a create's `blocked_by` change an issue's "Blocked by"
+links. `writeSettle` takes `addBlockedBy` and `removeBlockedBy`, the URLs of
+the blockers, in the connection's GitHub. One query looks up every blocker
+and the issue's own first 100 blockers before anything is written: a blocker
+to link that GitHub doesn't have fails the settle with nothing changed, and
+a link the issue already has, or lacks, is left as it is. A blocker to link
+must be in a repository the connection syncs, since Ajour wouldn't show it
+otherwise; a link to one outside can still be removed. A hidden blocker
+(`#hidden-blocker-<n>`) can't be named to GitHub, so a write that names one
+is refused. Each link is then its own `addBlockedBy` or `removeBlockedBy`
+mutation, after every other change of the settle, so a link GitHub refuses
+holds none of them back. Removals go before additions, so an issue at
+GitHub's dependency limit that swaps one blocker for another frees the slot
+first. The settle then fails, naming the links GitHub
+refused or didn't confirm and the links that went through, and saying
+whether its other changes, title, state, assignees or labels, went through.
+Linking needs write access to issues, and no REST endpoint.
+
 ### Activity
 
 The manifest declares `activity`, so Ajour's backlog peek lists an issue's
@@ -466,14 +485,33 @@ after the next full sync, since Ajour keeps the issues it created and sends
 them with every full sync (see Spec trees). It needs the Issues permission
 set to Read and write.
 
-A failed create says whether GitHub may have made the issue. A failed lookup,
-or GitHub answering the create with errors, means it didn't. When no answer
-confirmed the create, because the request failed on its way, the connection
-dropped, or GitHub answered with a 5xx, something unreadable or not shaped
-like GitHub's answers, or an answer that doesn't name the new issue, the error
-carries `mayHaveStarted`, and Ajour tells the agent to look for the issue
-before creating it again. A sub-issue link that wasn't confirmed, such as
-one whose answer doesn't name the sub-issue, is named as possibly missing.
+Blockers the create links (`blockedBy`, ajour#1093) are looked up in their
+own query before the create, so one GitHub doesn't have creates nothing, and
+linked after the sub-issue link, one `addBlockedBy` each, as a settle links
+them. A link GitHub refuses, or doesn't confirm, keeps the issue and is
+named in `missing`.
+
+A failed create says whether GitHub may have made the issue, by the same
+rule as Azure DevOps' create. It surely didn't when the plugin refused the
+create before asking GitHub, when a lookup failed before the create was sent,
+or when GitHub refused the create itself: a 4xx other than 408 with GitHub's
+own JSON error, or GraphQL errors with no data. Anything else may follow a
+create GitHub made, so the error carries `mayHaveStarted`, and Ajour tells
+the agent to look for the issue before creating it again: any error from
+Ajour's broker, a redirect, a 408 or a 5xx, a 4xx without GitHub's JSON
+error (such as a proxy's page or an empty 401), something unreadable or not
+shaped like GitHub's answers, errors beside an answer, or an answer that
+doesn't name the new issue. A settle's writes (title, assignees, labels,
+state and blocking links) and a comment post follow the same rule, through
+the same mutation path: one GitHub didn't refuse may have happened, and its
+error carries `mayHaveStarted`. A comment post's error says GitHub may have
+posted it and asks the user to check the issue before posting it again, and
+Ajour never posts it again on its own. Every write asks Ajour's broker not to
+follow a redirect (`redirect: "manual"`), so what a followed redirect answers
+is never read as the write's answer. A sub-issue link that wasn't confirmed, such as
+one whose answer doesn't name the new issue as the sub-issue, is named as
+possibly missing. With a parent, the answer's `parentLinked` says whether the
+sub-issue link was confirmed, apart from any blocking link in `missing`.
 
 ### Descriptions
 

@@ -212,7 +212,7 @@ items' included, are cut to Ajour's 240 characters. An Ajour without source item
 
 ## Settle support
 
-Its connector capability lists the item's work item type states and can write state, priority, assignee, title and tags
+Its connector capability lists the item's work item type states and can write state, priority, assignee, title, tags and blockers
 in one update. Set the connection's priority field to enable priority writes.
 Writing requires work-item read and write permissions.
 
@@ -466,7 +466,18 @@ returns it whatever fails after: an answer that doesn't show the parent link
 names the link as possibly missing, and one Ajour can't read all of, or
 whose address is longer than the 400 characters Ajour keeps as a source id,
 gives the item its address in the project the create asked for, and says so
-in `missing`.
+in `missing`. With a parent, `parentLinked` says whether the answer shows the
+parent link.
+
+Blockers the create links (`blockedBy`, les-cabochons/ajour#1093) are checked
+before the create, so one from another organization creates nothing, and
+linked after it with `writeBlockers`, in one update, as a settle links them
+(see Blocking links). A link Azure DevOps refuses (a 4xx other than 408
+with its own error type) keeps the item and is named in `missing` as not
+made. Any other failure of the update, or an answer that doesn't name the
+item, names its links as unconfirmed. Links the item already has need no
+update.
+Neither touches `parentLinked`.
 
 ## Blocking links
 
@@ -486,6 +497,22 @@ still named, by its address, with no context item: Ajour counts it as open.
 A changed-since check reads no blocking links, and leaves `blockedBy` out:
 Ajour keeps the links it has until the next full sync. With no profile on,
 the plugin reads none. Reading links needs only Work Items (Read).
+
+It also declares `blockers.write` (les-cabochons/ajour#1093), so an agent
+can set what blocks an item. `writeSettle` takes `addBlockedBy` and
+`removeBlockedBy`, the blockers' source ids, which must be work items of the
+connection's organization and not the item itself. It reads the item with
+its links and revision, removes the Dependency-Reverse links to the blockers
+to remove, from the last index down, and adds one for each new blocker. A
+blocker already linked, or one to remove that isn't, writes nothing; a
+successor link is never touched. The links go in the same update as the
+state, priority, assignee, title and tags, which starts with a `test` of
+`/rev`: when someone changed the item after the read, the write fails with
+"The work item changed after Ajour read its links, so Ajour changed nothing.
+Set the blockers again." `writeBlockers` in `src/blockers.ts` does the same
+on its own, for a create that links blockers after it makes the item.
+Writing links needs Work Items (Read & write), and Ajour counts it under the
+connection's Edit work items.
 
 ## Activity
 

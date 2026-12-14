@@ -1,6 +1,6 @@
 {
   "id": "azure_devops",
-  "version": "2.31.0",
+  "version": "2.32.0",
   "apiVersion": 4,
   "displayName": "Azure DevOps",
   "description": "Sync Azure DevOps work items into backlog, and bring in the pull requests you wrote or were asked to review.",
@@ -33,7 +33,7 @@
       "activity": {},
       "changedSince": {},
       "specTrees": {},
-      "blockers": {},
+      "blockers": { "write": true },
       "createItem": { "areaAndIteration": true },
       "processProfiles": [
         {

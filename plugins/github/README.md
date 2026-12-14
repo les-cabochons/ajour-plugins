@@ -504,7 +504,9 @@ state and blocking links) and a comment post follow the same rule, through
 the same mutation path: one GitHub didn't refuse may have happened, and its
 error carries `mayHaveStarted`. A comment post's error says GitHub may have
 posted it and asks the user to check the issue before posting it again, and
-Ajour never posts it again on its own. A sub-issue link that wasn't confirmed, such as
+Ajour never posts it again on its own. Every write asks Ajour's broker not to
+follow a redirect (`redirect: "manual"`), so what a followed redirect answers
+is never read as the write's answer. A sub-issue link that wasn't confirmed, such as
 one whose answer doesn't name the new issue as the sub-issue, is named as
 possibly missing. With a parent, the answer's `parentLinked` says whether the
 sub-issue link was confirmed, apart from any blocking link in `missing`.

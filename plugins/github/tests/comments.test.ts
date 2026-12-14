@@ -357,6 +357,22 @@ describe("postItemComment", () => {
     expect(failure).toHaveProperty("mayHaveStarted", true);
   });
 
+  it("asks the broker not to follow a redirect on the post, and only there", async () => {
+    stubGitHub((call) =>
+      call.query.includes("addComment")
+        ? { addComment: { commentEdge: { node: issueComment({ id: "IC_9" }) } } }
+        : { repository: { issue: { id: "I_kwDOAbc7" } } },
+    );
+    const http = vi.spyOn(ajour, "http");
+
+    await postItemComment(connection, { sourceId: ISSUE_URL, body: "Thanks." });
+
+    expect(http.mock.calls.map(([request]) => ("redirect" in request ? request.redirect : "follow"))).toEqual([
+      "follow",
+      "manual",
+    ]);
+  });
+
   it("says GitHub refused a post it answered with its own error, which posted nothing", async () => {
     stubGitHub((call) =>
       call.query.includes("addComment")

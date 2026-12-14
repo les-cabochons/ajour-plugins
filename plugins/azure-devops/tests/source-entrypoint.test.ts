@@ -349,6 +349,7 @@ describe("the source entrypoint", () => {
 
   it("exports one function per operation the worker may call", () => {
     expect(Object.keys(moduleExports).sort()).toEqual([
+      "createItem",
       "deleteItemComment",
       "describeItemTypes",
       "editItemComment",

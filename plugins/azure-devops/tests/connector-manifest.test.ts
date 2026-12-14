@@ -180,6 +180,15 @@ describe("connector manifest packaging contract", () => {
     }
   });
 
+  it("declares that agents create work items with an area and an iteration, and rejects a malformed flag (ajour#1092)", () => {
+    expect(validManifest.capabilities.connector.createItem).toEqual({ areaAndIteration: true });
+    for (const createItem of [true, [], { areaAndIteration: "yes" }]) {
+      const manifest = cloneManifest();
+      manifest.capabilities.connector.createItem = createItem;
+      expect(() => assertConnectorPluginManifest(manifest)).toThrow(/createItem/);
+    }
+  });
+
   it("ships the Feature → PBI → Task process profile (ajour#1090)", () => {
     const profiles = validManifest.capabilities.connector.processProfiles;
     expect(profiles.map((profile: { id: string; name: string }) => [profile.id, profile.name])).toEqual([
@@ -309,6 +318,7 @@ describe("network declaration", () => {
       "GET /_apis/wit/workitems [readBacklog]",
       "GET /_apis/wit/workitems/* [readBacklog]",
       "PATCH /_apis/wit/workitems/* [editWorkItems]",
+      "POST /*/_apis/wit/workitems/* [createWorkItems]",
       "GET /*/_apis/wit/workitemtypes/*/states [readBacklog]",
       "GET /*/_apis/wit/workitemtypes/*/fields [readBacklog]",
       "GET /*/_apis/wit/workitemtypes [readBacklog]",
@@ -505,7 +515,9 @@ describe("saved cloud project URL routing", () => {
 describe("connection access", () => {
   // Ajour's own table for this plugin on API 3 (packages/shared/connection-access.ts),
   // by the same ids, so a migrated connection keeps its choices, and Review pull
-  // requests since 2.6.0 (les-cabochons/ajour#784), which starts off.
+  // requests since 2.6.0 (les-cabochons/ajour#784) and Create work items since
+  // 2.31.0 (les-cabochons/ajour#1092), which start off and which an API 3
+  // plugin never had.
   it("declares Ajour's Azure DevOps choices, by the same ids, each with its token scope", () => {
     expect(
       validManifest.connectionAccess.map((choice: any) => [
@@ -530,10 +542,29 @@ describe("connection access", () => {
         "Identity (Read)",
         false,
       ],
+      ["createWorkItems", "Create work items", "Work Items (Read & write)", false],
     ]);
   });
 
-  it("gates every write behind Edit work items, the estimate upload included, or Review pull requests", () => {
+  it("gates agents' creates behind their own Create work items choice, on the project's create endpoint only (ajour#1092)", () => {
+    const create = validManifest.connectionAccess.find(
+      (choice: any) => choice.id === "createWorkItems",
+    );
+    expect(create.operations).toEqual(["createItem"]);
+    const gated = [
+      ...validManifest.network.endpoints,
+      ...validManifest.network.derivedHosts.flatMap(
+        (host: any) => host.endpoints,
+      ),
+    ].filter((endpoint: any) => endpoint.access === "createWorkItems");
+    expect(endpointsOf(gated)).toEqual([
+      "POST /*/_apis/wit/workitems/* [createWorkItems]",
+      "POST /*/_apis/wit/workitems/* [createWorkItems]",
+      "POST /*/*/_apis/wit/workitems/* [createWorkItems]",
+    ]);
+  });
+
+  it("gates every write behind Edit work items, the estimate upload included, Review pull requests or Create work items", () => {
     const edit = validManifest.connectionAccess.find(
       (choice: any) => choice.id === "editWorkItems",
     );
@@ -555,7 +586,8 @@ describe("connection access", () => {
       (endpoint: any) =>
         endpoint.method !== "GET" &&
         endpoint.access !== "editWorkItems" &&
-        endpoint.access !== "reviewPullRequests",
+        endpoint.access !== "reviewPullRequests" &&
+        endpoint.access !== "createWorkItems",
     );
     // Reads that POST a query or a list of ids.
     expect([...new Set(endpointsOf(writes))]).toEqual([

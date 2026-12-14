@@ -17,6 +17,7 @@ import { hiddenTypeClauses, isHiddenTypeName } from "./hidden-types.ts";
 import {
   anySpecRule,
   isSpec,
+  rulesFor,
   specCondition,
   type SpecFacts,
   type SpecTrees,
@@ -482,6 +483,12 @@ export interface AzureRequestInit {
   contentType?: string;
   /** The answer's type: `application/json` unless set, such as `image/svg+xml`. */
   accept?: string;
+  /**
+   * `manual` hands a redirect back as it is: the broker doesn't follow it,
+   * as it otherwise follows one on the same address. A create asks for it,
+   * since what a followed redirect answers isn't the create's answer.
+   */
+  redirect?: "manual";
   signal?: AbortSignal;
 }
 
@@ -546,6 +553,7 @@ export async function sendAzureDevOps(
           : {}),
       },
       ...(hasBody ? { body: init.body } : {}),
+      ...(init.redirect !== undefined ? { redirect: init.redirect } : {}),
       ...(init.signal !== undefined ? { signal: init.signal } : {}),
     });
   } catch (error) {
@@ -1071,7 +1079,7 @@ function workItemTypeFieldCacheKey(projectName: string, workItemType: string) {
   return `${normalizeLookupValue(projectName)}\u0000${normalizeLookupValue(workItemType)}`;
 }
 
-function buildSourceUrl(
+export function buildSourceUrl(
   config: AzureDevOpsConnectionInput,
   workItem: AzureWorkItem,
 ) {
@@ -1560,6 +1568,25 @@ async function findSpecs(
   for (const id of authored) {
     const item = allItems.get(id);
     if (item && isSpec(scope, specFactsOf(item))) addSpec(item);
+  }
+
+  // The items an agent created through Ajour, each a tree top whatever the
+  // rules say, while its project's rules are on: a backlog item filed at the
+  // top that nobody has yet stays.
+  // Its address names its project, so one whose rules are off isn't read.
+  const created = [
+    ...new Set(
+      (scope.created ?? []).flatMap((sourceId) => {
+        const project = projectOfSourceId(config, sourceId);
+        if (project === undefined || rulesFor(scope, project).length === 0) return [];
+        return parseAzureWorkItemId(sourceId, config.organizationUrl) ?? [];
+      }),
+    ),
+  ];
+  await reader.read(created.filter((id) => !allItems.has(id)), false);
+  for (const id of created) {
+    const item = allItems.get(id);
+    if (item && rulesFor(scope, getProjectName(item) ?? "").length > 0) addSpec(item);
   }
   return specIds;
 }
@@ -2306,6 +2333,27 @@ export async function fetchAzureDevOpsImportCandidates(
 ): Promise<AzureDevOpsImportFetchResult> {
   const syncContext = await fetchAzureDevOpsSyncContext(config);
   return { items: syncContext.items };
+}
+
+/**
+ * The project a source id names, as Ajour stores work items:
+ * `{organization}/{project}/_workitems/edit/{id}`.
+ */
+export function projectOfSourceId(
+  config: AzureDevOpsConnectionInput,
+  sourceId: string,
+) {
+  try {
+    const organizationPath = new URL(config.organizationUrl).pathname.replace(
+      /\/+$/,
+      "",
+    );
+    const path = new URL(sourceId).pathname.slice(organizationPath.length);
+    const match = /^\/([^/]+)\/_workitems\/edit\/\d+\/?$/.exec(path);
+    return match ? decodeURIComponent(match[1]!) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The work item id at the end of a source URL, such as `.../_workitems/edit/42`. */

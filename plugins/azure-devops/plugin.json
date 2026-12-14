@@ -34,6 +34,7 @@
       "changedSince": {},
       "specTrees": {},
       "blockers": { "write": true },
+      "createItem": { "areaAndIteration": true },
       "processProfiles": [
         {
           "id": "feature-pbi-task",
@@ -124,7 +125,7 @@
       "required": true,
       "secret": true,
       "placeholder": "Paste a PAT with Work Items and Code access",
-      "helpText": "Work items need Work Items (Read, or Read & write to write back, assign, change tags and post comments), and mentions and assignees need Identity (Read) to suggest anyone beyond the people on the item. Pull requests need Code (Read), and Project and Team (Read) for team review requests."
+      "helpText": "Work items need Work Items (Read, or Read & write to write back, assign, change tags, post comments and let agents create items), and mentions and assignees need Identity (Read) to suggest anyone beyond the people on the item. Pull requests need Code (Read), and Project and Team (Read) for team review requests."
     },
     {
       "id": "queryScope",
@@ -347,6 +348,11 @@
         "method": "PATCH",
         "path": "/_apis/wit/workitems/*",
         "access": "editWorkItems"
+      },
+      {
+        "method": "POST",
+        "path": "/*/_apis/wit/workitems/*",
+        "access": "createWorkItems"
       },
       {
         "method": "GET",
@@ -581,6 +587,11 @@
             "access": "editWorkItems"
           },
           {
+            "method": "POST",
+            "path": "/*/_apis/wit/workitems/*",
+            "access": "createWorkItems"
+          },
+          {
             "method": "GET",
             "path": "/*/_apis/wit/workitemtypes/*/states",
             "access": "readBacklog"
@@ -763,6 +774,11 @@
             "method": "PATCH",
             "path": "/*/_apis/wit/workitems/*",
             "access": "editWorkItems"
+          },
+          {
+            "method": "POST",
+            "path": "/*/*/_apis/wit/workitems/*",
+            "access": "createWorkItems"
           },
           {
             "method": "GET",
@@ -996,6 +1012,14 @@
       "tokenScope": "Identity (Read)",
       "always": false,
       "operations": ["searchItemPeople", "searchAssignees"]
+    },
+    {
+      "id": "createWorkItems",
+      "label": "Create work items",
+      "description": "Let agents create specs, backlog items and subitems through Ajour's MCP server, with their type, tags, area and iteration.",
+      "tokenScope": "Work Items (Read & write)",
+      "always": false,
+      "operations": ["createItem"]
     }
   ],
   "runtime": {

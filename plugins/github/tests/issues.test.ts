@@ -613,6 +613,30 @@ describe("the outcome of each settle write (ajour#1093)", () => {
     expect(failure).not.toHaveProperty("mayHaveStarted");
   });
 
+  it("asks the broker not to follow a redirect on each write, and only there", async () => {
+    const calls = stubGitHub((call) => {
+      if (call.query.includes("updateIssue")) return { updateIssue: { issue: issue(7, { title: "New title" }) } };
+      if (call.query.includes("closeIssue")) {
+        return { closeIssue: { issue: issue(7, { title: "New title", state: "CLOSED", stateReason: "COMPLETED" }) } };
+      }
+      return { repository: { issue: issue(7) } };
+    });
+    const http = vi.spyOn(ajour, "http");
+
+    await writeIssueSettle(config, { sourceId, title: "New title", state: "Closed" });
+
+    expect(calls.map((call) => (call.query.trimStart().startsWith("mutation") ? "mutation" : "query"))).toEqual([
+      "query",
+      "mutation",
+      "mutation",
+    ]);
+    expect(http.mock.calls.map(([request]) => ("redirect" in request ? request.redirect : "follow"))).toEqual([
+      "follow",
+      "manual",
+      "manual",
+    ]);
+  });
+
   it("says GitHub may have renamed the issue when its answer doesn't name the issue", async () => {
     stubFailing("updateIssue", () => ({ updateIssue: null }));
 

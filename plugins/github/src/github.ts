@@ -74,6 +74,13 @@ export class GitHubClient {
       accept?: string;
       /** An ETag from an earlier answer: GitHub answers 304 when nothing changed. */
       ifNoneMatch?: string;
+      /**
+       * `manual` hands a redirect back as it is: the broker doesn't follow
+       * it, since what a followed redirect answers isn't a write's answer
+       * (ajour#1092). The vendored SDK's type doesn't name it yet, so it
+       * goes in a spread, as Azure DevOps' create sends it.
+       */
+      redirect?: "manual";
     },
   ): Promise<GitHubResponse> {
     const hasBody = request.body !== undefined;
@@ -92,6 +99,7 @@ export class GitHubClient {
           ...(request.ifNoneMatch ? { "If-None-Match": request.ifNoneMatch } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
+        ...(request.redirect ? { redirect: request.redirect } : {}),
       });
     } catch (error) {
       throw new Error(`GitHub request failed: ${error instanceof Error ? error.message : "Network error"}`, { cause: error });
@@ -233,7 +241,13 @@ export class GitHubClient {
     const Unconfirmed = write ? UnconfirmedWriteError : Error;
     let response: GitHubResponse;
     try {
-      response = await this.send("graphql", { method: "POST", path: "/graphql", body: { query, variables } });
+      response = await this.send("graphql", {
+        method: "POST",
+        path: "/graphql",
+        body: { query, variables },
+        // A write asks for a redirect as it is, which confirms nothing.
+        ...(write ? { redirect: "manual" as const } : {}),
+      });
     } catch (error) {
       // A read's error stays as it is: callers read its cause, such as the broker's size limit.
       if (!write) throw error;

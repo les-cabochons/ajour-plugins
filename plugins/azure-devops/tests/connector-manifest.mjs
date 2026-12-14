@@ -357,6 +357,16 @@ export function assertConnectorPluginManifest(manifest) {
     assertRecord(blockers, "Connector manifest capabilities.connector.blockers");
     assertOptionalBoolean(blockers.write, "Connector manifest capabilities.connector.blockers.write");
   }
+
+  // Work items an agent creates, with an area and an iteration (ajour#1092).
+  const createItem = manifest.capabilities.connector?.createItem;
+  if (createItem !== undefined) {
+    assertRecord(createItem, "Connector manifest capabilities.connector.createItem");
+    assertOptionalBoolean(
+      createItem.areaAndIteration,
+      "Connector manifest capabilities.connector.createItem.areaAndIteration",
+    );
+  }
   const description = manifest.capabilities.connector?.description;
   if (description !== undefined) {
     assertRecord(description, "Connector manifest capabilities.connector.description");

@@ -849,3 +849,45 @@ export interface BacklogItemActivityResult {
   /** Newest first, at most `limit`. */
   changes: BacklogActivityChange[];
 }
+
+/**
+ * Mirrors packages/shared/backlog-create.ts (les-cabochons/ajour#1091,
+ * #1092): `createItem`, declared as `capabilities.connector.createItem`
+ * with `areaAndIteration`. Ajour asks it only for an agent, and only while
+ * the connection's Create work items choice is on.
+ */
+export interface BacklogCreateItemRequest {
+  /** The project, as the sync's `projectName` names it. A child goes in its parent's project instead. */
+  sourceProject: string;
+  /** The work item type, such as Feature. Azure DevOps has no default type. */
+  itemType?: string;
+  title: string;
+  /** Markdown: written in the Markdown field format on Azure DevOps Services, as HTML on Azure DevOps Server. */
+  description?: string;
+  /** The parent's source id: the new item is its child, in its area and iteration. */
+  parentSourceId?: string;
+  /** Tags. */
+  labels?: string[];
+  /** A uniqueName, as settle writes assign. */
+  assignee?: string;
+  /** A state to create it in. Absent: its type's first state. */
+  state?: string;
+  /** An area path, whole or under the project. Absent: the parent's, else the project's root area. */
+  area?: string;
+  /** An iteration path, whole or under the project. Absent: the parent's, else none (the project's root iteration). */
+  iteration?: string;
+  /** The source ids of the work items that block it, linked after the create (ajour#1093). */
+  blockedBy?: string[];
+}
+
+export interface BacklogCreateItemResult {
+  /** The new work item's address, the source id its sync gives. */
+  sourceId: string;
+  /** Its id. */
+  externalId?: string;
+  url?: string;
+  /** The steps after the create that failed or that Azure DevOps didn't confirm, such as the parent link. */
+  missing?: string[];
+  /** With a parent: whether Azure DevOps's answer shows the parent link (ajour#1093). */
+  parentLinked?: boolean;
+}

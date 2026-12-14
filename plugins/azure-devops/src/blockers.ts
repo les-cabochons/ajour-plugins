@@ -7,6 +7,7 @@ import {
   type AzureRelationOperation,
   type AzureWorkItem,
 } from "./azure-devops.ts";
+import { organizationRootUrl } from "./pull-request-config.ts";
 
 /**
  * Blocker writes (ajour#1093): a blocker is a predecessor, the far end of a
@@ -22,6 +23,9 @@ export interface BlockerChange {
   add?: readonly string[];
   remove?: readonly string[];
 }
+
+/** A link update Azure DevOps answered without naming the item, so it may have made it. */
+export class UnconfirmedWriteError extends Error {}
 
 export function changesBlockers(change: BlockerChange) {
   return Boolean(change.add?.length || change.remove?.length);
@@ -87,7 +91,8 @@ export function blockerOperations(
     .flatMap(([, indexes]) => indexes)
     .sort((left, right) => right - left)
     .map((index): AzureRelationOperation => ({ op: "remove", path: `/relations/${index}` }));
-  const organization = config.organizationUrl.replace(/\/+$/, "");
+  // A connection saved with a project path still links to the organization root.
+  const organization = organizationRootUrl(config.organizationUrl);
   const additions = [...new Set(add)]
     .filter((id) => !linked.has(id) && !remove.has(id))
     .map(
@@ -103,7 +108,8 @@ export function blockerOperations(
 /**
  * Links and unlinks the item's blockers on their own, in one update at the
  * revision its links were read at. Returns the updated item, or undefined
- * when the links were already right.
+ * when the links were already right. An update whose answer doesn't name
+ * the item throws `UnconfirmedWriteError`.
  */
 export async function writeBlockers(
   config: AzureDevOpsConnectionInput,
@@ -115,8 +121,12 @@ export async function writeBlockers(
   const read = await readWithRelations(config, workItemId);
   const relations = blockerOperations(config, workItemId, read, change);
   if (relations.length === 0) return undefined;
-  return await updateAzureWorkItemFields(config, String(workItemId), {}, {
+  const updated = await updateAzureWorkItemFields(config, String(workItemId), {}, {
     atRevision: read.rev,
     relations,
   });
+  if (updated?.id !== workItemId) {
+    throw new UnconfirmedWriteError(`Azure DevOps's answer doesn't name #${workItemId}.`);
+  }
+  return updated;
 }

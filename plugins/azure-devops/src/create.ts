@@ -8,7 +8,7 @@ import {
   type AzureWorkItem,
 } from "./azure-devops.ts";
 import { toAzureMarkdown } from "./comments.ts";
-import { checkBlockers, writeBlockers } from "./blockers.ts";
+import { checkBlockers, UnconfirmedWriteError, writeBlockers } from "./blockers.ts";
 import type { BacklogCreateItemRequest, BacklogCreateItemResult } from "./contract.ts";
 import { markdownToHtml } from "./markdown-html.ts";
 import { organizationRootUrl } from "./pull-request-config.ts";
@@ -28,9 +28,10 @@ import { requireTagName } from "./settle.ts";
  *
  * Blockers (`blockedBy`, ajour#1093) are checked before the create, so one
  * from another organization creates nothing, and linked after it with
- * `writeBlockers`, as a settle links them. A link that fails, or that Azure
- * DevOps doesn't confirm, keeps the item and is named in `missing`, apart
- * from `parentLinked`, which says whether the answer shows the parent link.
+ * `writeBlockers`, as a settle links them. A link Azure DevOps refuses, or
+ * one it doesn't confirm, keeps the item and is named in `missing`, each in
+ * its own words, apart from `parentLinked`, which says whether the answer
+ * shows the parent link.
  */
 
 /** The link type that makes the new item the parent's child. */
@@ -284,8 +285,9 @@ export async function createAzureWorkItem(
 
 /**
  * Links the new item's blockers, and never throws: the item is made. The
- * sentence `missing` takes when a link failed or Azure DevOps didn't
- * confirm it, else undefined.
+ * sentence `missing` takes when Azure DevOps refused the links or didn't
+ * confirm them, else undefined. Links already there need no update and
+ * count as made.
  */
 async function linkBlockers(config: AzureDevOpsConnectionInput, id: number, blockedBy: readonly string[]) {
   try {
@@ -296,9 +298,12 @@ async function linkBlockers(config: AzureDevOpsConnectionInput, id: number, bloc
       const blocker = parseAzureWorkItemId(sourceId, config.organizationUrl);
       return blocker === null ? sourceId : `#${blocker}`;
     });
-    return clamp(
-      `It may not be blocked by ${names.join(", ")}: Azure DevOps didn't confirm the link${names.length > 1 ? "s" : ""}. ${errorText(error)} Check #${id} in Azure DevOps.`,
-    );
+    const plural = names.length > 1;
+    const what =
+      error instanceof UnconfirmedWriteError
+        ? `It may not be blocked by ${names.join(", ")}: Azure DevOps didn't confirm the link${plural ? "s" : ""}.`
+        : `It isn't blocked by ${names.join(", ")}: Azure DevOps couldn't link ${plural ? "them" : "it"}.`;
+    return clamp(`${what} ${errorText(error)} Check #${id} in Azure DevOps.`);
   }
 }
 

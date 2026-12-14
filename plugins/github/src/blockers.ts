@@ -149,8 +149,8 @@ const REMOVE_MUTATION = `mutation($issueId: ID!, $blockingIssueId: ID!) {
 }`;
 
 /**
- * Links and unlinks the planned blockers of the issue `issueId`, one at a
- * time, and returns those that failed. An answer without errors that
+ * Unlinks, then links, the planned blockers of the issue `issueId`, one at
+ * a time, and returns those that failed. An answer without errors that
  * doesn't name the issue confirms nothing.
  */
 export async function writeBlockers(
@@ -159,9 +159,11 @@ export async function writeBlockers(
   plan: BlockerPlan,
 ): Promise<BlockerFailure[]> {
   const failures: BlockerFailure[] = [];
+  // Removals go first: an issue at GitHub's dependency limit that swaps one
+  // blocker for another frees the slot before the new link needs it.
   const steps = [
-    ...plan.add.map((blocker) => ({ kind: "add" as const, blocker })),
     ...plan.remove.map((blocker) => ({ kind: "remove" as const, blocker })),
+    ...plan.add.map((blocker) => ({ kind: "add" as const, blocker })),
   ];
   for (const { kind, blocker } of steps) {
     try {

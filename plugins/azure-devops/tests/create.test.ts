@@ -98,11 +98,14 @@ describe("blockers a create links (ajour#1093)", () => {
   const parentLink = { rel: "System.LinkTypes.Hierarchy-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/7` };
 
   /** Azure DevOps after the create: #42 reads back with its parent link, and a PATCH answers `patch`. */
-  function stubLinks(patch: () => ReturnType<typeof json> = () => json(createdItem(42, {}, [parentLink]))) {
+  function stubLinks(
+    patch: () => ReturnType<typeof json> = () => json(createdItem(42, {}, [parentLink])),
+    links: unknown[] = [parentLink],
+  ) {
     return installAjour((request) => {
       if (request.method === "GET" && /\/_apis\/wit\/workitems\/7$/.test(request.path)) return json(PARENT);
       if (request.method === "GET" && /\/_apis\/wit\/workitems\/42$/.test(request.path)) {
-        return json(createdItem(42, {}, [parentLink]));
+        return json(createdItem(42, {}, links));
       }
       if (request.method === "PATCH" && /\/_apis\/wit\/workitems\/42$/.test(request.path)) return patch();
       if (request.method === "POST") return json(createdItem(42, {}, [parentLink]));
@@ -162,8 +165,54 @@ describe("blockers a create links (ajour#1093)", () => {
     expect(result.parentLinked).toBe(true);
     expect(result.missing).toHaveLength(1);
     expect(result.missing![0]).toMatch(
-      /^It may not be blocked by #9, #10: Azure DevOps didn't confirm the links\. .+ Check #42 in Azure DevOps\.$/,
+      /^It isn't blocked by #9, #10: Azure DevOps couldn't link them\. .+ Check #42 in Azure DevOps\.$/,
     );
+  });
+
+  it.each([
+    ["an empty answer", () => ({ status: 200, headers: {}, body: "" })],
+    ["an answer that names another item", () => json(createdItem(43, {}, [parentLink]))],
+  ])("names the links as unconfirmed when the update answers with %s", async (_answer, patch) => {
+    stubLinks(patch);
+
+    const result = await create([blocker(9)]);
+
+    expect(result.externalId).toBe("42");
+    expect(result.missing).toEqual([
+      expect.stringMatching(
+        /^It may not be blocked by #9: Azure DevOps didn't confirm the link\. .+ Check #42 in Azure DevOps\.$/,
+      ),
+    ]);
+  });
+
+  it("counts a blocker already linked as linked, without an update", async () => {
+    const fake = stubLinks(undefined, [
+      parentLink,
+      { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/9` },
+    ]);
+
+    const result = await create([blocker(9)]);
+
+    expect(result.missing).toBeUndefined();
+    expect(fake.requests.filter((request) => request.method === "PATCH")).toEqual([]);
+  });
+
+  it("links to the organization root when the connection was saved with a project path", async () => {
+    const fake = stubLinks();
+
+    await createItem(pluginConnection({ organizationUrl: `${ORGANIZATION_URL}/Mercury` }), {
+      sourceProject: "Mercury",
+      itemType: "Product Backlog Item",
+      title: "Card form",
+      blockedBy: [blocker(9)],
+    });
+
+    const patch = fake.requests.find((request) => request.method === "PATCH");
+    expect(JSON.parse(patch?.bodyText ?? "[]")).toContainEqual({
+      op: "add",
+      path: "/relations/-",
+      value: { rel: "System.LinkTypes.Dependency-Reverse", url: `${ORGANIZATION_URL}/_apis/wit/workItems/9` },
+    });
   });
 
   it("refuses a blocker from another organization before creating anything", async () => {

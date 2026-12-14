@@ -169,6 +169,24 @@ describe("blocker writes on a settle (ajour#1093)", () => {
     ]);
   });
 
+  it("unlinks the old blocker before linking its replacement, so a refused link still frees the slot", async () => {
+    const { calls } = stubDependencies({
+      link: (kind, _blocker, issueId) =>
+        kind === "addBlockedBy" ? new Error("Cannot block an issue more than 50 times.") : { issue: { id: issueId } },
+    });
+
+    const error = await writeIssueSettle(config, {
+      sourceId: url(7),
+      addBlockedBy: [url(4)],
+      removeBlockedBy: [url(3)],
+    }).catch((caught: Error) => caught);
+
+    expect(calls.map(what).filter((step) => step.endsWith("BlockedBy"))).toEqual(["removeBlockedBy", "addBlockedBy"]);
+    expect(String(error)).toMatch(
+      /\(acme\/api#4\): .*more than 50 times\. The other links went through: the issue is now no longer blocked by acme\/api#3\.$/,
+    );
+  });
+
   it("names the links that went through when only links were written", async () => {
     stubDependencies({
       link: (_kind, blocker, issueId) =>

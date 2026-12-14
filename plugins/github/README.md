@@ -442,7 +442,9 @@ otherwise; a link to one outside can still be removed. A hidden blocker
 (`#hidden-blocker-<n>`) can't be named to GitHub, so a write that names one
 is refused. Each link is then its own `addBlockedBy` or `removeBlockedBy`
 mutation, after every other change of the settle, so a link GitHub refuses
-holds none of them back. The settle then fails, naming the links GitHub
+holds none of them back. Removals go before additions, so an issue at
+GitHub's dependency limit that swaps one blocker for another frees the slot
+first. The settle then fails, naming the links GitHub
 refused or didn't confirm and the links that went through, and saying
 whether its other changes, title, state, assignees or labels, went through.
 Linking needs write access to issues, and no REST endpoint.

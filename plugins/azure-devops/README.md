@@ -472,8 +472,10 @@ parent link.
 Blockers the create links (`blockedBy`, les-cabochons/ajour#1093) are checked
 before the create, so one from another organization creates nothing, and
 linked after it with `writeBlockers`, in one update, as a settle links them
-(see Blocking links). A link that fails, or that Azure DevOps doesn't
-confirm, keeps the item and is named in `missing`, apart from `parentLinked`.
+(see Blocking links). A link Azure DevOps refuses keeps the item and is
+named in `missing` as not made; an update whose answer doesn't name the item
+names its links as unconfirmed. Links the item already has need no update.
+Neither touches `parentLinked`.
 
 ## Blocking links
 

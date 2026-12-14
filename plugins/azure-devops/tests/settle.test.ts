@@ -706,4 +706,19 @@ describe("blocker writes (ajour#1093)", () => {
     ]);
     expect(relations[7]).toHaveLength(2);
   });
+  it("links to the organization root when the connection was saved with a project path", async () => {
+    const azure = fakeAzureDevOps({ items: { 7: task("Fix login", "Active") }, rev: 3 });
+
+    await writeAzureSettle(buildConnection({ organizationUrl: `${ORG}/Mercury` }), {
+      sourceId: sourceId(7),
+      addBlockedBy: [sourceId(8)],
+    });
+
+    expect(azure.patches.map((patch) => patch.body)).toEqual([
+      [
+        { op: "test", path: "/rev", value: 3 },
+        { op: "add", path: "/relations/-", value: { rel: PREDECESSOR, url: link(8) } },
+      ],
+    ]);
+  });
 });

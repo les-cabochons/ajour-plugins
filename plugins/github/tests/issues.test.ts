@@ -1,7 +1,13 @@
 import { serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGitHubConfig } from "../src/config.ts";
-import { PartialAnswer, pluginConnection, stubGitHub as stubGraphQL } from "./support/github-ajour.ts";
+import {
+  HttpAnswer,
+  PartialAnswer,
+  pluginConnection,
+  StatusAnswer,
+  stubGitHub as stubGraphQL,
+} from "./support/github-ajour.ts";
 import { ISSUE_SETTLE_STATES, parseIssueUrl, syncIssues, writeIssueSettle } from "../src/issues.ts";
 
 const config = buildGitHubConfig(pluginConnection({ exclude: "acme/legacy" }));
@@ -537,6 +543,85 @@ describe("writeIssueSettle", () => {
       ["Closed", true],
       ["Closed as not planned", true],
     ]);
+  });
+});
+
+describe("the outcome of each settle write (ajour#1093)", () => {
+  const sourceId = "https://github.com/acme/api/issues/7";
+  const label = (id: string, name: string) => ({ id, name, color: "0e8a16" });
+  /** Each settle write, the request that sends it alone, and the words its error starts with. */
+  const writes: [string, string, Record<string, unknown>, string, string][] = [
+    ["rename", "updateIssue", { title: "New title" }, "GitHub could not rename the issue", "GitHub may have renamed the issue"],
+    [
+      "assignee",
+      "AssigneesFromAssignable",
+      { assignee: null },
+      "GitHub could not assign the issue",
+      "GitHub may have changed the issue's assignees",
+    ],
+    [
+      "labels",
+      "LabelsFromLabelable",
+      { removeLabels: ["needs-info"] },
+      "GitHub could not change the issue's labels",
+      "GitHub may have changed the issue's labels",
+    ],
+    ["state", "closeIssue", { state: "Closed" }, "GitHub could not update the issue", "GitHub may have changed the issue's state"],
+  ];
+  const stubFailing = (mutation: string, answer: () => unknown) =>
+    stubGitHub((call) =>
+      call.query.includes(mutation)
+        ? answer()
+        : {
+            viewer: { login: "octocat" },
+            repository: {
+              issue: issue(7, {
+                assignees: { nodes: [{ id: "U_octocat", login: "octocat" }] },
+                labels: { nodes: [label("LA_info", "needs-info")] },
+              }),
+            },
+          },
+    );
+
+  it.each(writes)(
+    "says GitHub may have made the %s write after an answer that confirms nothing",
+    async (_, mutation, request, _refused, unconfirmed) => {
+      for (const answer of [
+        () => new StatusAnswer(502),
+        () => new HttpAnswer({ status: 401, body: "" }),
+        () => new HttpAnswer({ status: 307, headers: { location: "https://api.github.com/graphql" }, body: "" }),
+        () => new PartialAnswer(null, []),
+      ]) {
+        stubFailing(mutation, answer);
+
+        const failure = await writeIssueSettle(config, { sourceId, ...request }).catch((error: unknown) => error);
+
+        expect((failure as Error).message.startsWith(`${unconfirmed}. `)).toBe(true);
+        expect(failure).toHaveProperty("mayHaveStarted", true);
+      }
+    },
+  );
+
+  it.each(writes)("keeps the token hint when GitHub refuses the %s write itself", async (_, mutation, request, refused) => {
+    stubFailing(mutation, () => new Error("Resource not accessible by personal access token"));
+
+    const failure = await writeIssueSettle(config, { sourceId, ...request }).catch((error: unknown) => error);
+
+    expect((failure as Error).message).toBe(
+      `${refused}. The token needs write access to issues. GitHub: Resource not accessible by personal access token`,
+    );
+    expect(failure).not.toHaveProperty("mayHaveStarted");
+  });
+
+  it("says GitHub may have renamed the issue when its answer doesn't name the issue", async () => {
+    stubFailing("updateIssue", () => ({ updateIssue: null }));
+
+    const failure = await writeIssueSettle(config, { sourceId, title: "New title" }).catch((error: unknown) => error);
+
+    expect((failure as Error).message).toBe(
+      "GitHub may have renamed the issue. GitHub's answer doesn't name the issue.",
+    );
+    expect(failure).toHaveProperty("mayHaveStarted", true);
   });
 });
 

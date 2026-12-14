@@ -499,8 +499,12 @@ the agent to look for the issue before creating it again: any error from
 Ajour's broker, a redirect, a 408 or a 5xx, a 4xx without GitHub's JSON
 error (such as a proxy's page or an empty 401), something unreadable or not
 shaped like GitHub's answers, errors beside an answer, or an answer that
-doesn't name the new issue. Every other write (settles, links, comments)
-follows the same rule. A sub-issue link that wasn't confirmed, such as
+doesn't name the new issue. A settle's writes (title, assignees, labels,
+state and blocking links) and a comment post follow the same rule, through
+the same mutation path: one GitHub didn't refuse may have happened, and its
+error carries `mayHaveStarted`. A comment post's error says GitHub may have
+posted it and asks the user to check the issue before posting it again, and
+Ajour never posts it again on its own. A sub-issue link that wasn't confirmed, such as
 one whose answer doesn't name the new issue as the sub-issue, is named as
 possibly missing. With a parent, the answer's `parentLinked` says whether the
 sub-issue link was confirmed, apart from any blocking link in `missing`.

@@ -9,7 +9,7 @@ import type {
   BacklogReaction,
 } from "./contract.ts";
 import { bodyLength, GITHUB_BODY_MAX_LENGTH } from "./description.ts";
-import { ACTOR_FIELDS, GitHubClient, splitRepository, toUser, type GitHubActor } from "./github.ts";
+import { ACTOR_FIELDS, GitHubClient, splitRepository, toUser, UnconfirmedWriteError, type GitHubActor } from "./github.ts";
 import { requireIssueRef, type IssueRef } from "./issues.ts";
 
 /*
@@ -198,10 +198,26 @@ export async function postIssueComment(
   const issueId = found.repository?.issue?.id;
   if (!issueId) throw noSuchIssue(ref);
 
-  let added: { addComment: { commentEdge: { node: IssueCommentNode } } };
+  let node: IssueCommentNode;
   try {
-    added = await client.query(ADD_COMMENT_MUTATION, { subjectId: issueId, body });
+    const added = await client.mutation<{ addComment?: { commentEdge?: { node?: IssueCommentNode | null } | null } | null }>(
+      ADD_COMMENT_MUTATION,
+      { subjectId: issueId, body },
+    );
+    const posted = added.addComment?.commentEdge?.node;
+    if (!posted || typeof posted.id !== "string") {
+      throw new UnconfirmedWriteError("GitHub's answer doesn't name the comment.");
+    }
+    node = posted;
   } catch (error) {
+    // Anything but GitHub's own refusal may follow a comment it posted
+    // (ajour#1093): posting again could post it twice, so the user looks.
+    if (error instanceof UnconfirmedWriteError) {
+      throw new UnconfirmedWriteError(
+        `GitHub may have posted the comment. ${error.message} Check the issue on GitHub before you post it again.`,
+        { cause: error },
+      );
+    }
     // A token without write access is refused as "not accessible".
     if (error instanceof Error && /not accessible/i.test(error.message)) {
       const said = error.message.replace(/[.\s]*$/, ".");
@@ -209,5 +225,5 @@ export async function postIssueComment(
     }
     throw error;
   }
-  return { comment: toBacklogComment(added.addComment.commentEdge.node) };
+  return { comment: toBacklogComment(node) };
 }

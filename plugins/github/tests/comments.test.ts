@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listItemComments, postItemComment } from "../src/plugin.ts";
-import { PartialAnswer, pluginConnection, stubGitHub } from "./support/github-ajour.ts";
+import { HttpAnswer, json, PartialAnswer, pluginConnection, StatusAnswer, stubGitHub } from "./support/github-ajour.ts";
 
 /*
  * An issue's comments for Ajour's item page (Ajour's ADR 0008), from GitHub
@@ -324,5 +324,51 @@ describe("postItemComment", () => {
     await expect(postItemComment(connection, { sourceId: ISSUE_URL, body: "Thanks." })).rejects.toThrow(
       "GitHub: Resource not accessible by personal access token. Posting a comment needs the token's Issues permission set to Read and write.",
     );
+  });
+
+  /*
+   * The outcome rule GitHub's writes share (ajour#1092, ajour#1093): only
+   * GitHub's own refusal says nothing was posted. Anything else may follow
+   * a comment GitHub posted, so the error says so, and the user checks the
+   * issue before posting it again: posting again could post it twice.
+   */
+  it.each<[string, () => unknown]>([
+    ["a 401 with no body", () => new HttpAnswer({ status: 401, body: "" })],
+    ["a redirect", () => new HttpAnswer({ status: 302, headers: { location: "https://sso.example.com/login" }, body: "" })],
+    ["a 502", () => new StatusAnswer(502)],
+    [
+      "a dropped connection",
+      () => {
+        throw new Error("socket hang up");
+      },
+    ],
+    ["GraphQL errors beside a posted comment", () => new PartialAnswer({ addComment: { commentEdge: { node: issueComment({}) } } }, [{ message: "Something went wrong" }])],
+    ["an answer that doesn't name the comment", () => ({ addComment: null })],
+  ])("says GitHub may have posted the comment after %s, so the user checks before posting it again", async (_, answer) => {
+    stubGitHub((call) => (call.query.includes("addComment") ? answer() : { repository: { issue: { id: "I_kwDOAbc7" } } }));
+
+    const failure = await postItemComment(connection, { sourceId: ISSUE_URL, body: "Thanks." }).catch(
+      (error: unknown) => error,
+    );
+
+    expect((failure as Error).message).toMatch(
+      /^GitHub may have posted the comment\. .+ Check the issue on GitHub before you post it again\.$/,
+    );
+    expect(failure).toHaveProperty("mayHaveStarted", true);
+  });
+
+  it("says GitHub refused a post it answered with its own error, which posted nothing", async () => {
+    stubGitHub((call) =>
+      call.query.includes("addComment")
+        ? new HttpAnswer(json({ message: "Bad credentials", documentation_url: "https://docs.github.com/graphql" }, 401))
+        : { repository: { issue: { id: "I_kwDOAbc7" } } },
+    );
+
+    const failure = await postItemComment(connection, { sourceId: ISSUE_URL, body: "Thanks." }).catch(
+      (error: unknown) => error,
+    );
+
+    expect((failure as Error).message).toBe("GitHub rejected the token. Check that it is valid and not expired.");
+    expect(failure).not.toHaveProperty("mayHaveStarted");
   });
 });

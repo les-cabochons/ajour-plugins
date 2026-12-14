@@ -12,7 +12,15 @@ import type {
 } from "./contract.ts";
 import { blockerWriteError, planBlockers, writeBlockers } from "./blockers.ts";
 import { describeIssueBody } from "./description.ts";
-import { GitHubClient, nextCursor, splitRepository, toLabels, type GraphQLError, type PageInfo } from "./github.ts";
+import {
+  GitHubClient,
+  nextCursor,
+  splitRepository,
+  toLabels,
+  UnconfirmedWriteError,
+  type GraphQLError,
+  type PageInfo,
+} from "./github.ts";
 import { anySpecRule, isSpec, rulesFor, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
 
 const SEARCH_PAGE_SIZE = 50;
@@ -126,18 +134,61 @@ async function resolveAssignees(
  * mutations in order, and an issue holds at most ten assignees.
  */
 async function writeAssignees(client: GitHubClient, issue: GitHubIssue, { remove, add }: { remove: string[]; add: string[] }) {
+  await settleMutation(
+    { refused: "GitHub could not assign the issue", unconfirmed: "GitHub may have changed the issue's assignees" },
+    async () =>
+      answered(
+        await client.mutation<Record<string, unknown>>(
+          changesMutation([
+            remove.length ? "remove: removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $remove })" : "",
+            add.length ? "add: addAssigneesToAssignable(input: { assignableId: $id, assigneeIds: $add })" : "",
+          ]),
+          { id: issue.id, ...(remove.length ? { remove } : {}), ...(add.length ? { add } : {}) },
+        ),
+        [...(remove.length ? ["remove"] : []), ...(add.length ? ["add"] : [])],
+      ),
+  );
+}
+
+/**
+ * Runs one of a settle's mutations, by the rule `GitHubClient.mutation`
+ * writes down. GitHub's own refusal changed nothing: its error keeps
+ * `refused` and the token hint. Any other failure may follow a change
+ * GitHub made: it stays an `UnconfirmedWriteError`, with `unconfirmed`, so
+ * Ajour never reads it as nothing changed (ajour#1093).
+ */
+async function settleMutation<T>(words: { refused: string; unconfirmed: string }, run: () => Promise<T>): Promise<T> {
   try {
-    await client.query(
-      changesMutation([
-        remove.length ? "remove: removeAssigneesFromAssignable(input: { assignableId: $id, assigneeIds: $remove })" : "",
-        add.length ? "add: addAssigneesToAssignable(input: { assignableId: $id, assigneeIds: $add })" : "",
-      ]),
-      { id: issue.id, ...(remove.length ? { remove } : {}), ...(add.length ? { add } : {}) },
-    );
+    return await run();
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Unknown error";
-    throw new Error(`GitHub could not assign the issue. The token needs write access to issues. ${detail}`);
+    if (error instanceof UnconfirmedWriteError) {
+      throw new UnconfirmedWriteError(`${words.unconfirmed}. ${detail}`, { cause: error });
+    }
+    throw new Error(`${words.refused}. The token needs write access to issues. ${detail}`);
   }
+}
+
+/**
+ * The fields a mutation's answer names, each one a field the mutation set:
+ * an answer without one confirms nothing.
+ */
+function answered<T extends Record<string, unknown>>(data: T, fields: readonly string[]): T {
+  for (const field of fields) {
+    const value = data[field];
+    if (typeof value !== "object" || value === null) {
+      throw new UnconfirmedWriteError("GitHub's answer doesn't name the issue.");
+    }
+  }
+  return data;
+}
+
+/** The issue a rename, reopen or close answered with, or an `UnconfirmedWriteError`. */
+function answeredIssue(issue: GitHubIssue | null | undefined): GitHubIssue {
+  if (!issue || typeof issue.id !== "string") {
+    throw new UnconfirmedWriteError("GitHub's answer doesn't name the issue.");
+  }
+  return issue;
 }
 
 /**
@@ -193,18 +244,20 @@ async function writeLabels(
   { addIds, removeIds }: { addIds: string[]; removeIds: string[] },
 ) {
   if (!addIds.length && !removeIds.length) return;
-  try {
-    await client.query(
-      changesMutation([
-        addIds.length ? "add: addLabelsToLabelable(input: { labelableId: $id, labelIds: $add })" : "",
-        removeIds.length ? "remove: removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $remove })" : "",
-      ]),
-      { id: issue.id, ...(addIds.length ? { add: addIds } : {}), ...(removeIds.length ? { remove: removeIds } : {}) },
-    );
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : "Unknown error";
-    throw new Error(`GitHub could not change the issue's labels. The token needs write access to issues. ${detail}`);
-  }
+  await settleMutation(
+    { refused: "GitHub could not change the issue's labels", unconfirmed: "GitHub may have changed the issue's labels" },
+    async () =>
+      answered(
+        await client.mutation<Record<string, unknown>>(
+          changesMutation([
+            addIds.length ? "add: addLabelsToLabelable(input: { labelableId: $id, labelIds: $add })" : "",
+            removeIds.length ? "remove: removeLabelsFromLabelable(input: { labelableId: $id, labelIds: $remove })" : "",
+          ]),
+          { id: issue.id, ...(addIds.length ? { add: addIds } : {}), ...(removeIds.length ? { remove: removeIds } : {}) },
+        ),
+        [...(addIds.length ? ["add"] : []), ...(removeIds.length ? ["remove"] : [])],
+      ),
+  );
 }
 
 /** A mutation of an issue by `$id`, with an `$add` and a `$remove` list for the fields that use them. */
@@ -1422,38 +1475,37 @@ export async function writeIssueSettle(
         )
       : undefined;
   if (request.title !== undefined && request.title !== issue.title) {
-    try {
-      issue = (
-        await client.query<{ updateIssue: { issue: GitHubIssue } }>(RENAME_MUTATION, {
-          id: issue.id,
-          title: request.title,
-        })
-      ).updateIssue.issue;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "Unknown error";
-      throw new Error(`GitHub could not rename the issue. The token needs write access to issues. ${detail}`);
-    }
+    const { id } = issue;
+    const title = request.title;
+    issue = await settleMutation(
+      { refused: "GitHub could not rename the issue", unconfirmed: "GitHub may have renamed the issue" },
+      async () =>
+        answeredIssue(
+          (await client.mutation<{ updateIssue?: { issue?: GitHubIssue | null } | null }>(RENAME_MUTATION, { id, title }))
+            .updateIssue?.issue,
+        ),
+    );
   }
   if (assignees) await writeAssignees(client, issue, assignees);
   if (labels) await writeLabels(client, issue, labels);
   const target = request.state;
   if (target !== undefined && target !== stateOf(issue).state) {
-    try {
-      if (target === OPEN) {
-        issue = (await client.query<{ reopenIssue: { issue: GitHubIssue } }>(REOPEN_MUTATION, { id: issue.id }))
-          .reopenIssue.issue;
-      } else {
-        issue = (
-          await client.query<{ closeIssue: { issue: GitHubIssue } }>(CLOSE_MUTATION, {
-            id: issue.id,
-            reason: target === CLOSED_NOT_PLANNED ? "NOT_PLANNED" : "COMPLETED",
-          })
-        ).closeIssue.issue;
-      }
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : "Unknown error";
-      throw new Error(`GitHub could not update the issue. The token needs write access to issues. ${detail}`);
-    }
+    const { id } = issue;
+    issue = await settleMutation(
+      { refused: "GitHub could not update the issue", unconfirmed: "GitHub may have changed the issue's state" },
+      async () =>
+        answeredIssue(
+          target === OPEN
+            ? (await client.mutation<{ reopenIssue?: { issue?: GitHubIssue | null } | null }>(REOPEN_MUTATION, { id }))
+                .reopenIssue?.issue
+            : (
+                await client.mutation<{ closeIssue?: { issue?: GitHubIssue | null } | null }>(CLOSE_MUTATION, {
+                  id,
+                  reason: target === CLOSED_NOT_PLANNED ? "NOT_PLANNED" : "COMPLETED",
+                })
+              ).closeIssue?.issue,
+        ),
+    );
   }
   if (blockers) {
     const failed = await writeBlockers(client, issue.id, blockers);

@@ -4,6 +4,7 @@ import {
   failureOf,
   getProjectName,
   parseAzureWorkItemId,
+  projectOfSourceId,
   requestAzureDevOps,
   sendAzureDevOps,
   type AzureDevOpsConnectionInput,
@@ -585,27 +586,6 @@ function sameProject(one: string | undefined, other: string | undefined) {
     other !== undefined &&
     one.toLowerCase() === other.toLowerCase()
   );
-}
-
-/**
- * The project a source id names, as Ajour stores work items:
- * `{organization}/{project}/_workitems/edit/{id}`.
- */
-function projectOfSourceId(
-  config: AzureDevOpsConnectionInput,
-  sourceId: string,
-) {
-  try {
-    const organizationPath = new URL(config.organizationUrl).pathname.replace(
-      /\/+$/,
-      "",
-    );
-    const path = new URL(sourceId).pathname.slice(organizationPath.length);
-    const match = /^\/([^/]+)\/_workitems\/edit\/\d+\/?$/.exec(path);
-    return match ? decodeURIComponent(match[1]!) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function isIdentity(value: unknown): value is AzureIdentity {

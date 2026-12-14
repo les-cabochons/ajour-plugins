@@ -15,7 +15,10 @@ import {
 } from "./azure-devops.ts";
 import { listAzureSettleStates, writeAzureSettle } from "./settle.ts";
 import { listAzureItemActivity } from "./activity.ts";
+import { createAzureWorkItem } from "./create.ts";
 import type {
+  BacklogCreateItemRequest,
+  BacklogCreateItemResult,
   BacklogItemActivityRequest,
   BacklogItemActivityResult,
 } from "./contract.ts";
@@ -545,3 +548,24 @@ export const searchAssignees: NonNullable<
   PluginModule["searchAssignees"]
 > = async (connection, request) =>
   await searchAzureAssignees(buildAzureConfig(connection), request);
+
+/** The access choice that lets agents create work items (les-cabochons/ajour#1092). */
+const CREATE_WORK_ITEMS_ACCESS = "createWorkItems";
+
+/**
+ * A work item an agent creates through Ajour's MCP server
+ * (les-cabochons/ajour#1092), only while the connection's Create work items
+ * choice is on. The broker refuses the create's endpoint without it too;
+ * checking first keeps the parent's read from running for nothing.
+ */
+export async function createItem(
+  connection: PluginConnection,
+  request: BacklogCreateItemRequest,
+): Promise<BacklogCreateItemResult> {
+  if (!connection.access.includes(CREATE_WORK_ITEMS_ACCESS)) {
+    throw new Error(
+      "Turn on Create work items (createWorkItems) for this connection to let agents create work items.",
+    );
+  }
+  return await createAzureWorkItem(buildAzureConfig(connection), request);
+}

@@ -76,7 +76,7 @@ export async function listAzureSettleStates(
 }
 
 /** A tag name System.Tags can hold: a semicolon would split it in two. */
-function requireTagName(name: string) {
+export function requireTagName(name: string) {
   if (name.includes(";")) {
     throw new Error(`"${name}" can't be an Azure DevOps tag: tags can't hold a semicolon.`);
   }

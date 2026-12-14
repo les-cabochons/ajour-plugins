@@ -12,6 +12,12 @@ export interface SpecTrees {
   rules: SpecRule[];
   /** A project's own rules; an empty list turns spec trees off there. */
   projects?: Record<string, SpecRule[]>;
+  /**
+   * The source ids of the items an agent created through Ajour's MCP server
+   * (les-cabochons/ajour#1091, #1092): each is in scope with its tree,
+   * whatever the rules say, while its project's rules are on.
+   */
+  created?: string[];
 }
 
 /** What a rule reads of a work item. */
@@ -50,7 +56,12 @@ export function readSpecTrees(value: unknown): SpecTrees | undefined {
     scope.projects && typeof scope.projects === "object"
       ? Object.fromEntries(Object.entries(scope.projects).map(([name, rules]) => [name, readRules(rules)]))
       : undefined;
-  return { rules: readRules(scope.rules), ...(projects ? { projects } : {}) };
+  const created = readStrings(scope.created);
+  return {
+    rules: readRules(scope.rules),
+    ...(projects ? { projects } : {}),
+    ...(created?.length ? { created } : {}),
+  };
 }
 
 /** The rules a project follows: its own, else the connection's. */

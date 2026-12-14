@@ -29,6 +29,8 @@ import { requireTagName } from "./settle.ts";
 /** The link type that makes the new item the parent's child. */
 const PARENT_LINK = "System.LinkTypes.Hierarchy-Reverse";
 const MISSING_MAX = 500;
+/** The longest `sourceId` a create may answer, as Ajour's create contract takes it. */
+const SOURCE_ID_MAX = 400;
 
 /** A create Azure DevOps may have made, though nothing confirmed it. */
 export class UnconfirmedCreateError extends Error {
@@ -112,24 +114,22 @@ function requiredFieldsOf(payload: unknown) {
 interface AzureErrorBody {
   $id?: unknown;
   typeKey?: unknown;
-  errorCode?: unknown;
   message?: unknown;
   customProperties?: { RuleValidationErrors?: unknown } | null;
 }
 
 /**
  * Whether a failed answer's body is Azure DevOps's own JSON error: it names
- * a `typeKey`, an `errorCode`, a `$id` or `customProperties.RuleValidationErrors`.
- * A plain JSON `message` isn't enough, since a proxy in front of Azure DevOps
- * can answer one after Azure DevOps made the item.
+ * a `typeKey`, a `$id` with a `message`, or `customProperties.RuleValidationErrors`.
+ * A plain JSON `message`, or a numeric `errorCode`, isn't enough, since a
+ * proxy in front of Azure DevOps can answer one after Azure DevOps made the item.
  */
 function isAzureError(payload: unknown): payload is AzureErrorBody {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
   const body = payload as AzureErrorBody;
   return (
     (typeof body.typeKey === "string" && body.typeKey.trim() !== "") ||
-    typeof body.errorCode === "number" ||
-    (typeof body.$id === "string" && body.$id !== "") ||
+    (typeof body.$id === "string" && body.$id !== "" && typeof body.message === "string" && body.message.trim() !== "") ||
     Array.isArray(body.customProperties?.RuleValidationErrors)
   );
 }
@@ -270,11 +270,21 @@ export async function createAzureWorkItem(
   const id = created.id;
   try {
     const answeredProject = created.fields?.["System.TeamProject"];
-    const address = buildSourceUrl(config, {
+    const answeredAddress = buildSourceUrl(config, {
       ...created,
       fields: { ...created.fields, "System.TeamProject": typeof answeredProject === "string" ? answeredProject : project },
     });
     const missing: string[] = [];
+    // Ajour refuses a longer sourceId, and would lose the item.
+    let address = answeredAddress;
+    if (answeredAddress.length > SOURCE_ID_MAX) {
+      address = `${addressUpToId}${id}`;
+      missing.push(
+        clamp(
+          `Azure DevOps's address for #${id} is longer than the ${SOURCE_ID_MAX} characters Ajour keeps, so its address uses ${project}. Check #${id} in Azure DevOps.`,
+        ),
+      );
+    }
     if (parent && !linksParent(created, parent.id)) {
       missing.push(
         clamp(

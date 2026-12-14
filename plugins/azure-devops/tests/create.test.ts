@@ -287,7 +287,8 @@ describe("createItem", () => {
   /*
    * The create's outcome, by one rule: "no" only when Azure DevOps itself
    * refused it, with a 4xx and its own JSON error, which names a `typeKey`,
-   * an `errorCode`, a `$id` or `customProperties.RuleValidationErrors`.
+   * a `$id` with a message, or `customProperties.RuleValidationErrors`. A
+   * numeric `errorCode` alone isn't one: a proxy can answer it too.
    * Anything else may follow a create it made, so it is unconfirmed
    * (`mayHaveStarted`): a plain JSON `message` may come from a proxy. The
    * plugin's refusals before it calls the broker are the tests after this
@@ -302,7 +303,11 @@ describe("createItem", () => {
       () => json({ message: "TF401347: Invalid tree name.", typeKey: "WorkItemFieldInvalidTreeNameException" }, 400),
       "no",
     ],
-    ["a 401 with Azure DevOps's errorCode", () => json({ message: "TF400813: Not authorized.", errorCode: 0 }, 401), "no"],
+    [
+      "a 401 with Azure DevOps's typeKey and errorCode",
+      () => json({ message: "TF400813: Not authorized.", typeKey: "UnauthorizedRequestException", errorCode: 0 }, 401),
+      "no",
+    ],
     ["a 403 with Azure DevOps's $id", () => json({ $id: "1", message: "TF237111: No permission." }, 403), "no"],
     [
       "a 404 with Azure DevOps's typeKey",
@@ -346,6 +351,9 @@ describe("createItem", () => {
       "unknown",
     ],
     ["a 404 whose typeKey is empty", () => json({ message: "Not found", typeKey: "" }, 404), "unknown"],
+    ["a 403 with only a numeric errorCode, as a proxy answers", () => json({ errorCode: 403 }, 403), "unknown"],
+    ["a 403 with a message and a numeric errorCode only", () => json({ message: "Forbidden", errorCode: 403 }, 403), "unknown"],
+    ["a 403 with only a $id", () => json({ $id: "1" }, 403), "unknown"],
     ["a 400 whose body isn't JSON", () => ({ status: 400, headers: {}, body: "<html>Bad Request</html>" }), "unknown"],
     ["a 401 with no body", () => ({ status: 401, headers: {}, body: "" }), "unknown"],
     ["a 403 whose JSON has no message", () => json({ error: "denied" }, 403), "unknown"],
@@ -427,6 +435,26 @@ describe("createItem", () => {
       externalId: "42",
       url: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
       missing: [expect.stringMatching(/^Ajour couldn't read all of Azure DevOps's answer for #42, so its address uses Mercury\. /)],
+    });
+  });
+
+  it("returns the created item under the project it asked for when Azure DevOps's address is longer than a sourceId may be", async () => {
+    // 64 characters, Azure DevOps's longest project name, each nine once encoded.
+    stubAzure({ answer: () => json(createdItem(42, { "System.TeamProject": "\u6c34".repeat(64) })) });
+
+    const result = await createItem(pluginConnection(), {
+      sourceProject: "Mercury",
+      itemType: "Feature",
+      title: "Checkout v2",
+    });
+
+    expect(result).toEqual({
+      sourceId: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      externalId: "42",
+      url: `${ORGANIZATION_URL}/Mercury/_workitems/edit/42`,
+      missing: [
+        "Azure DevOps's address for #42 is longer than the 400 characters Ajour keeps, so its address uses Mercury. Check #42 in Azure DevOps.",
+      ],
     });
   });
 

@@ -1,4 +1,5 @@
 import {
+  AzureRequestError,
   parseAzureWorkItemId,
   parseRelatedWorkItemId,
   requestAzureDevOps,
@@ -24,8 +25,27 @@ export interface BlockerChange {
   remove?: readonly string[];
 }
 
-/** A link update Azure DevOps answered without naming the item, so it may have made it. */
+/**
+ * A link update Azure DevOps didn't answer as made or refused, so it may have
+ * made it: an answer that doesn't name the item, or any failure after the
+ * update was sent other than Azure DevOps's own refusal.
+ */
 export class UnconfirmedWriteError extends Error {}
+
+/**
+ * Whether the update's failure is Azure DevOps's own refusal: a 4xx other
+ * than 408 carrying its error type. Anything else may follow an update it
+ * made, as for a create (`failedCreate`).
+ */
+function refusedUpdate(error: unknown) {
+  return (
+    error instanceof AzureRequestError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.typeKey !== undefined
+  );
+}
 
 export function changesBlockers(change: BlockerChange) {
   return Boolean(change.add?.length || change.remove?.length);
@@ -108,8 +128,8 @@ export function blockerOperations(
 /**
  * Links and unlinks the item's blockers on their own, in one update at the
  * revision its links were read at. Returns the updated item, or undefined
- * when the links were already right. An update whose answer doesn't name
- * the item throws `UnconfirmedWriteError`.
+ * when the links were already right. An update Azure DevOps neither confirms
+ * nor refuses throws `UnconfirmedWriteError`.
  */
 export async function writeBlockers(
   config: AzureDevOpsConnectionInput,
@@ -121,10 +141,17 @@ export async function writeBlockers(
   const read = await readWithRelations(config, workItemId);
   const relations = blockerOperations(config, workItemId, read, change);
   if (relations.length === 0) return undefined;
-  const updated = await updateAzureWorkItemFields(config, String(workItemId), {}, {
-    atRevision: read.rev,
-    relations,
-  });
+  let updated: AzureWorkItem | undefined;
+  try {
+    updated = await updateAzureWorkItemFields(config, String(workItemId), {}, {
+      atRevision: read.rev,
+      relations,
+    });
+  } catch (error) {
+    if (refusedUpdate(error)) throw error;
+    const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
+    throw new UnconfirmedWriteError(`Ajour couldn't confirm the update to #${workItemId}.${reason}`);
+  }
   if (updated?.id !== workItemId) {
     throw new UnconfirmedWriteError(`Azure DevOps's answer doesn't name #${workItemId}.`);
   }

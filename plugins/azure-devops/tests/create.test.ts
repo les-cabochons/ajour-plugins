@@ -156,8 +156,10 @@ describe("blockers a create links (ajour#1093)", () => {
     );
   });
 
-  it("keeps the item it made when the links fail, naming them in missing, apart from the parent link", async () => {
-    stubLinks(() => json({ message: "Service unavailable" }, 503));
+  it("keeps the item it made when Azure DevOps refuses the links, naming them in missing, apart from the parent link", async () => {
+    stubLinks(() =>
+      json({ message: "TF201036: A circular link.", typeKey: "WorkItemLinkCircularException" }, 400),
+    );
 
     const result = await create([blocker(9), blocker(10)]);
 
@@ -172,6 +174,15 @@ describe("blockers a create links (ajour#1093)", () => {
   it.each([
     ["an empty answer", () => ({ status: 200, headers: {}, body: "" })],
     ["an answer that names another item", () => json(createdItem(43, {}, [parentLink]))],
+    ["an answer that isn't JSON", () => ({ status: 200, headers: {}, body: "{\"id\":4" })],
+    ["a 503", () => json({ message: "Service unavailable" }, 503)],
+    ["a 400 that isn't Azure DevOps's own error", () => json({ message: "Bad gateway request" }, 400)],
+    [
+      "a lost answer",
+      () => {
+        throw Object.assign(new Error("socket hang up"), { name: "AjourRequestError", code: "network" });
+      },
+    ],
   ])("names the links as unconfirmed when the update answers with %s", async (_answer, patch) => {
     stubLinks(patch);
 

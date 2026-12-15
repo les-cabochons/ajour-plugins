@@ -33,7 +33,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/agent-handoff#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/agent-handoff",
       "files": [
         {
@@ -97,7 +97,7 @@
       "id": "azure_devops",
       "name": "Azure DevOps",
       "description": "Sync Azure DevOps work items into Ajour's local backlog and update estimates from Ajour, and bring in your pull requests.",
-      "version": "2.17.0",
+      "version": "2.32.0",
       "pluginApiVersion": 4,
       "capabilities": [
         "connector",
@@ -106,7 +106,8 @@
       "features": [
         "work-item-sync",
         "estimate-update",
-        "pull-requests"
+        "pull-requests",
+        "process-profiles"
       ],
       "tags": [
         "azure-devops",
@@ -123,7 +124,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/azure-devops#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/azure-devops",
       "files": [
         {
@@ -133,28 +134,43 @@
         },
         {
           "path": "package.json",
-          "sha256": "09958db3cb89fe0941b47e319efd81f8ba8e96a4429c3170de9488d49b39cc2d",
-          "size": 1249
+          "sha256": "56574e1aa05ffb4b341e2a650e2b98a94f9853ffcdcac0c4537ba31e3a685a2b",
+          "size": 1275
         },
         {
           "path": "plugin.json",
-          "sha256": "66e1012cb764a71165563ce6e6c756cb88ce15ee2d1a545f80a49c8e610ddfc7",
-          "size": 28590
+          "sha256": "0046530aa09a825f86b0217c88abfd30d431c60604a43baf8c8747c7cc56ef9d",
+          "size": 32169
+        },
+        {
+          "path": "src/activity.ts",
+          "sha256": "23db3a52f6455138988a8b27324d7c4ef1967fd6aa135d7ef2c5fdd19ac123f1",
+          "size": 7484
         },
         {
           "path": "src/azure-devops.ts",
-          "sha256": "bda7a96f0e1336b565db660f3587d433b4767752e85186f523788ffb7d9557d0",
-          "size": 51335
+          "sha256": "6d63b9871d21549a973b15d6eb29c26a360545c52d5c055723d95417ae045e37",
+          "size": 84613
+        },
+        {
+          "path": "src/blockers.ts",
+          "sha256": "951739f188ef25b8114bb126de763a7e45147c25e0d755f9ffb75dbb9f482e7e",
+          "size": 5804
         },
         {
           "path": "src/comments.ts",
-          "sha256": "989842e31da0aaf1e5a92b71fa878bbdc0bb1af371ff5be14155b9a9ba1a5438",
-          "size": 32556
+          "sha256": "d3dd123f8e950ab5cd031551604b02f4f751ca3352c5508b44a05eb63e185039",
+          "size": 33809
         },
         {
           "path": "src/contract.ts",
-          "sha256": "feb5b0996c9a2fa333843fd5b3a841c3217694b3184c2737c276f7acb263aecb",
-          "size": 22377
+          "sha256": "73a59d1dda11c7d7f1a240d944b4c20af4e2acf875c5255df189bba157355c1f",
+          "size": 27127
+        },
+        {
+          "path": "src/create.ts",
+          "sha256": "613a533a9d20fac6ea2629f398dfbd78a198c419f769a93d50f0beba98c4f38a",
+          "size": 16946
         },
         {
           "path": "src/description-patch.ts",
@@ -182,6 +198,11 @@
           "size": 2098
         },
         {
+          "path": "src/hidden-types.ts",
+          "sha256": "f9037ff84638a00059800f1adc12d8709f493e279cbe716a765c1aae8e5bc0da",
+          "size": 1823
+        },
+        {
           "path": "src/html-entities.ts",
           "sha256": "82d6c8f2d645e34a0d936740e2b4b31e1c4cb661a162df2bcb8b11c5144d82e8",
           "size": 3050
@@ -193,8 +214,8 @@
         },
         {
           "path": "src/item-types.ts",
-          "sha256": "1f948a8ddca9dfbe239797556bd9e75d8c4014c06f622ea2210d300083f1fba5",
-          "size": 8565
+          "sha256": "66b8704191c49cee488fea2d60e9e0b74e2d5ec91f4410c9beddb59f21ed4faf",
+          "size": 8308
         },
         {
           "path": "src/markdown-code.ts",
@@ -213,8 +234,8 @@
         },
         {
           "path": "src/plugin.ts",
-          "sha256": "c83415604eba8c5feba766acea87304f99e15270b079bb3e5748e4411facbf92",
-          "size": 18286
+          "sha256": "3585bc64a89bd9653b2814f6a0e75f307730a20c1fdb8c82a610734ad95cd302",
+          "size": 21134
         },
         {
           "path": "src/priority-levels.ts",
@@ -258,8 +279,13 @@
         },
         {
           "path": "src/settle.ts",
-          "sha256": "ac3a2c847cf83365786b282783aaeca4e9fd6ea54e52cee6eb1dfc9368ca8ca7",
-          "size": 4853
+          "sha256": "2926cc8eda338b9f469b5bb84440a5403d32c0bc2e180d671143cdb84845b76f",
+          "size": 9725
+        },
+        {
+          "path": "src/spec-trees.ts",
+          "sha256": "362b5f44f920f383f0c0ace78211859abea5660bd03277643919af7882e428b6",
+          "size": 4512
         },
         {
           "path": "src/state-categories.ts",
@@ -304,7 +330,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/chronops#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/chronops",
       "files": [
         {
@@ -373,7 +399,7 @@
       "id": "github",
       "name": "GitHub",
       "description": "Bring your GitHub issues into Ajour's backlog, and the pull requests you wrote or were asked to review.",
-      "version": "0.18.0",
+      "version": "0.30.0",
       "pluginApiVersion": 4,
       "capabilities": [
         "connector",
@@ -381,7 +407,8 @@
       ],
       "features": [
         "work-item-sync",
-        "pull-requests"
+        "pull-requests",
+        "process-profiles"
       ],
       "tags": [
         "github",
@@ -398,7 +425,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/github#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/github",
       "files": [
         {
@@ -408,13 +435,33 @@
         },
         {
           "path": "package.json",
-          "sha256": "b8bcba54e34dc72a9e1a9eb2520c107e4a4e1ea806bb9c5b383b993cf6069acf",
-          "size": 1179
+          "sha256": "4b2e4c3dadc84dc322e7cd0712fb9fc412d4adf5abef48c45cf180522491ec0c",
+          "size": 1205
         },
         {
           "path": "plugin.json",
-          "sha256": "c0a520ababfcf0201b56152567ba80b3194c0a37daf6e35c75c1f16ce5348268",
-          "size": 7759
+          "sha256": "52e3e95a6964585f86c0a547006f181f9bb96038880898afa74ce6e65bb12356",
+          "size": 11670
+        },
+        {
+          "path": "src/activity.ts",
+          "sha256": "4961ca500720a0814c0a2219d08092ff3f3ca0e646de58ecc6e3a99593f887b4",
+          "size": 5194
+        },
+        {
+          "path": "src/assignees.ts",
+          "sha256": "0bf81cd9e7da4acea3cb5870e347cf6cfe574e8eece72277b949d4304a9dab63",
+          "size": 1429
+        },
+        {
+          "path": "src/blockers.ts",
+          "sha256": "e0ff369640209b0f4b564bf99115a14bf54b62f3e44c8b66f45415ae6e12ea33",
+          "size": 10234
+        },
+        {
+          "path": "src/comments.ts",
+          "sha256": "44672f1f064f0fb06fa14552734ad5f3c200456b867d7103bf3582d506e0d794",
+          "size": 8276
         },
         {
           "path": "src/config.ts",
@@ -423,8 +470,13 @@
         },
         {
           "path": "src/contract.ts",
-          "sha256": "9b11ac95112e39eb38122f6a31967f9df000a3f7b13b908f76d246bbd76d3384",
-          "size": 17663
+          "sha256": "a74be7924f35998c5f76caed0ff9509f262f733f84eae221fc34115f4b8e62ba",
+          "size": 23598
+        },
+        {
+          "path": "src/create.ts",
+          "sha256": "01f7d55f5f31daa8c12a9630f414f3a97bbd57cac9dd663312248bd7fbbeef43",
+          "size": 10744
         },
         {
           "path": "src/description-source.ts",
@@ -438,18 +490,18 @@
         },
         {
           "path": "src/github.ts",
-          "sha256": "e3bece6f8cd11023a929f07cdb2037f2b16687b2732b3b317c0dff8ddb227346",
-          "size": 31055
+          "sha256": "53541fc56f1dd3b060d5c39312207b6c07d64767dbb7fee3685ce470e3809ba4",
+          "size": 38336
         },
         {
           "path": "src/issues.ts",
-          "sha256": "356b5071fe130a88cb5eb58fc57230df34a27d166e86c50a1ec14fd684bb9ba3",
-          "size": 9957
+          "sha256": "2f963a9f5bae59f6003e3e620c05e44b7a5524deada5470863f167a356d927cf",
+          "size": 65361
         },
         {
           "path": "src/plugin.ts",
-          "sha256": "e7c797b4c64f1ef58976dd5297de266545d3dfc9add907f82be8f1cbc0169aaf",
-          "size": 7757
+          "sha256": "f3e2753b77e3f55cf7abec6d986b7392261bd7dd25aa3741965a3cfcb6a920bb",
+          "size": 10606
         },
         {
           "path": "src/pull-request-author.ts",
@@ -475,6 +527,11 @@
           "path": "src/pull-request-writes.ts",
           "sha256": "01da81224aae864d1fec4cd127a6ab5ec33457e34ec8e220bfe45c8b1123c1c0",
           "size": 18313
+        },
+        {
+          "path": "src/spec-trees.ts",
+          "sha256": "a8763513dc5ea6a9654165239c3d3639a84092e4e6e2a1d5fe00c24fa1e33df4",
+          "size": 4286
         }
       ]
     },
@@ -506,7 +563,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/ics#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/ics",
       "files": [
         {
@@ -594,7 +651,7 @@
       },
       "website": "https://github.com/les-cabochons/ajour-plugins/tree/main/plugins/jira#readme",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/jira",
       "files": [
         {
@@ -714,7 +771,7 @@
       },
       "website": "https://docs.ajour.day/plugins/workday-agent",
       "status": "available",
-      "commit": "8bad97a2957d200dabe82dfd4100a0bf2cb5420d",
+      "commit": "845caf23c3f2deb8397885372619b74a946f901f",
       "path": "plugins/workday-agent",
       "files": [
         {

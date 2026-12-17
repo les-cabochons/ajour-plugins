@@ -347,16 +347,18 @@ The manifest declares `specTrees` (les-cabochons/ajour#1077, Ajour's ADR
 on, per project, and a full sync also returns the whole tree of each spec in
 scope as backlog items, whoever has its work items, at any depth and past the
 query's 200. A spec is in scope when it is open, not a hidden type, and it is
-one of your items, the spec of one of them (the nearest work item up its
-parents that is a spec), or was created by you. Your items are the query's
+one of your items, or the spec of one of them (the nearest work item up its
+parents that is a spec). A spec you only created, with none of your items
+under it, stays out (les-cabochons/ajour#1154): a lead who writes the team's
+Features would otherwise get every one of them, with everyone's work under
+it. Your items are the query's
 items assigned to you. With "Open tasks across organization", whose query
 returns anyone's open items, the plugin asks which of them are yours with the
 scope's own search narrowed to you and to their ids
 (`[System.AssignedTo] = @Me AND [System.Id] IN (...)`, 200 ids a query), and
 only those bring a spec: someone else's item never does, or the most recently
 changed items of the whole organization would bring their trees. A spec an
-agent creates through Ajour's MCP server counts as yours, since the agent
-writes with your token.
+agent creates through Ajour's MCP server joins through `created`, below.
 
 With "Open tasks across organization" the scope's own query, not the trees,
 keeps the open work items Ajour tracks: once its 200 fill, it asks for the
@@ -367,17 +369,11 @@ are open, as any other item of the scope does.
 The plugin walks up the parents of your items through their hierarchy links,
 at most 20 parents up, from the items the sync returns: an item past the
 query's 200 that Ajour doesn't track yet brings its spec once it joins. It
-then searches WIQL for the open work items you created
-(`[System.CreatedBy] = @Me`): narrowed to the specs' types
-(`[System.WorkItemType] IN`) and tags (`[System.Tags] CONTAINS`), joined with
-OR, unless a rule is the top of a tree, which WIQL can't ask for. The search
-leaves out the hidden and test types and the done states, as the sync query
-does, and reads a page of 200 at a time by id (`[System.Id] > <last>`,
-`ORDER BY [System.Id]`). It then reads each tree a level at a time, from the
+then reads each tree a level at a time, from the
 hierarchy links of the level above: the children, 200 to a batch read, one
 batch after another, with the same fields and links as the sync's own items.
 A spec with 50 children and 450 grandchildren costs 4 batch reads per full
-sync, each two requests (the fields, then the links), plus the search.
+sync, each two requests (the fields, then the links).
 Rather than a WIQL `WorkItemLinks` query in recursive mode, which
 answers the whole tree at once, the plugin reads by parent: it needs every
 item's fields anyway, and a link query's filters on linked items and its
@@ -398,8 +394,7 @@ item that is gone or that the token can't read is left out, with what is
 under it, as Azure DevOps answers it as missing; any other failed read fails
 the sync, which applies nothing. So does a set of trees with more than 2,000
 work items to return (open, or done and tracked) or more than 10,000 read,
-done ones included; a result too large for Ajour; or a search for your specs
-that finds more than 1,000 of your open work items. After a failed full sync
+done ones included; or a result too large for Ajour. After a failed full sync
 Ajour's last full sync time stays where it was, so every sync that comes due
 is a full sync again, and the changed-since checks stop: until the trees fit,
 or you turn the process profile off, the connection does not sync at all

@@ -82,24 +82,3 @@ export function isSpec(scope: SpecTrees, item: SpecFacts): boolean {
 export function anySpecRule(scope: SpecTrees): boolean {
   return scope.rules.length > 0 || Object.values(scope.projects ?? {}).some((rules) => rules.length > 0);
 }
-
-/**
- * The WIQL condition a search for the user's specs can narrow to: the
- * types and tags of every project's rules, joined with OR. Empty when a
- * tree-top rule needs every work item read, since WIQL can't ask for a work
- * item without a parent; null when no rule names a type or a tag. Azure
- * DevOps compares types and tags ignoring case, so the search may find more
- * than the rules match; `isSpec` decides.
- */
-export function specCondition(scope: SpecTrees): string | null {
-  const rules = [scope.rules, ...Object.values(scope.projects ?? {})].flat();
-  if (rules.some((rule) => "treeTop" in rule)) return "";
-  const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
-  const types = [...new Set(rules.flatMap((rule) => ("itemTypes" in rule ? rule.itemTypes : [])))];
-  const labels = [...new Set(rules.flatMap((rule) => ("labels" in rule ? rule.labels : [])))];
-  const conditions = [
-    ...(types.length > 0 ? [`[System.WorkItemType] IN (${types.map(quote).join(", ")})`] : []),
-    ...labels.map((label) => `[System.Tags] CONTAINS ${quote(label)}`),
-  ];
-  return conditions.length > 0 ? `(${conditions.join(" OR ")})` : null;
-}

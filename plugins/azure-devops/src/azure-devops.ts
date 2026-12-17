@@ -18,7 +18,6 @@ import {
   anySpecRule,
   isSpec,
   rulesFor,
-  specCondition,
   type SpecFacts,
   type SpecTrees,
 } from "./spec-trees.ts";
@@ -98,12 +97,6 @@ const MAX_TREE_ITEMS = 2000;
  * batch, that is at most 100 reads per full sync.
  */
 const MAX_TREE_READS = 10_000;
-/**
- * How many of the user's own open work items the search for their specs
- * may find. Past it the sync fails: leaving the older ones out would drop
- * their trees, which Ajour would archive.
- */
-const MAX_AUTHORED_SPECS = 1000;
 /** How far up the parents of the user's items the walk to their spec goes. */
 const MAX_ANCESTOR_DEPTH = 20;
 
@@ -434,25 +427,6 @@ function buildBaseWiqlQuery(
 FROM WorkItems
 WHERE ${clauses.join("\n  AND ")}
 ORDER BY [System.ChangedDate] DESC`;
-}
-
-/**
- * The user's open work items, of every type but the hidden ones, that a
- * spec rule could match (`condition`, empty for any), after the id `after`:
- * a page of the search for the specs they created, by id.
- */
-function buildAuthoredSpecsQuery(condition: string, after: number) {
-  const clauses = [
-    ...hiddenTypeClauses(),
-    OPEN_STATE_CLAUSE,
-    "[System.CreatedBy] = @Me",
-    ...(condition ? [condition] : []),
-    `[System.Id] > ${after}`,
-  ];
-  return `SELECT [System.Id]
-FROM WorkItems
-WHERE ${clauses.join("\n  AND ")}
-ORDER BY [System.Id]`;
 }
 
 /**
@@ -1389,35 +1363,6 @@ async function queryOpenWorkItems(
   return [...ids, ...kept.flat()];
 }
 
-/**
- * The ids of the user's open work items that a spec rule could match: the
- * search for the specs they created, a page of 200 at a time by id. Past
- * `MAX_AUTHORED_SPECS` the sync fails.
- */
-async function queryAuthoredSpecIds(
-  config: AzureDevOpsConnectionInput,
-  scope: SpecTrees,
-) {
-  const condition = specCondition(scope);
-  if (condition === null) return [];
-  const ids: number[] = [];
-  let after = 0;
-  for (let page = 0; page < MAX_AUTHORED_SPECS / WIQL_TOP; page += 1) {
-    // One id more than a page tells whether another follows.
-    const found = await executeWiqlQuery(
-      config,
-      buildAuthoredSpecsQuery(condition, after),
-      { top: WIQL_TOP + 1 },
-    );
-    ids.push(...found.slice(0, WIQL_TOP));
-    if (found.length <= WIQL_TOP) return ids;
-    after = found[WIQL_TOP - 1]!;
-  }
-  throw new Error(
-    `More than ${MAX_AUTHORED_SPECS.toLocaleString("en-US")} open work items you created could be specs. Turn off the process profile, or give its spec rule a type or a tag. The sync was not applied.`,
-  );
-}
-
 /** What the read of the spec trees starts from, and adds to. */
 interface SpecTreeRead {
   /** The user's items: the query's, read whole. */
@@ -1520,8 +1465,10 @@ async function itemsThatPullInSpecs(
 /**
  * The open specs in scope, by id: each of the user's items that is a spec,
  * the nearest spec up the parents of the others (see
- * `itemsThatPullInSpecs`), and the specs the user created. A hidden type is
- * never a spec.
+ * `itemsThatPullInSpecs`), and the items an agent created through Ajour. A
+ * spec the user only created stays out (les-cabochons/ajour#1154): a lead
+ * who writes the team's Features would get every one of them, with
+ * everyone's work under it. A hidden type is never a spec.
  */
 async function findSpecs(
   config: AzureDevOpsConnectionInput,
@@ -1560,14 +1507,6 @@ async function findSpecs(
       else if (parentId !== null && !walked.has(parentId)) next.add(parentId);
     }
     frontier = next;
-  }
-
-  // The specs the user created.
-  const authored = await queryAuthoredSpecIds(config, scope);
-  await reader.read(authored.filter((id) => !allItems.has(id)), false);
-  for (const id of authored) {
-    const item = allItems.get(id);
-    if (item && isSpec(scope, specFactsOf(item))) addSpec(item);
   }
 
   // The items an agent created through Ajour, each a tree top whatever the
@@ -1723,7 +1662,7 @@ async function fetchAzureDevOpsSyncContext(
     specTrees && !sourceIds && changedSince === undefined
       ? specTrees
       : undefined;
-  // With spec rules, a spec the user created brings its tree even when none of their items does.
+  // With spec rules, a spec an agent created brings its tree even when none of the user's items does.
   if (baseIds.length === 0 && !treeScope) {
     return {
       items: [],

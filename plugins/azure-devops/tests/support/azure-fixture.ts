@@ -155,25 +155,6 @@ function idMatches(query: string, id: number) {
   );
 }
 
-/**
- * Whether an item passes a WIQL query's spec clause, if any: `[System.WorkItemType] IN (...)`
- * and `[System.Tags] CONTAINS '...'` joined with OR, as the search for the user's specs
- * writes it. A tag matches whole.
- */
-function specClauseMatches(query: string, type: string, tags: string) {
-  const types = /\[System\.WorkItemType\] IN \(([^)]*)\)/.exec(query)?.[1];
-  const wanted = [...query.matchAll(/\[System\.Tags\] CONTAINS '((?:[^']|'')+)'/g)].map((match) =>
-    match[1]!.replace(/''/g, "'").toLowerCase(),
-  );
-  if (types === undefined && wanted.length === 0) return true;
-  const named = [...(types ?? "").matchAll(/'((?:[^']|'')+)'/g)].map((match) => match[1]!.replace(/''/g, "'"));
-  const itemTags = tags.split(";").map((tag) => tag.trim().toLowerCase());
-  // Types match in any case too, as the real service compares them.
-  return (
-    named.some((name) => name.toLowerCase() === type.toLowerCase()) || wanted.some((tag) => itemTags.includes(tag))
-  );
-}
-
 /** The one-path SVG Azure DevOps answers for an icon. */
 export const TASK_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#F2CB1D" d="M2 2h12v12H2z"/></svg>';
@@ -543,16 +524,13 @@ export function createAzureFixture(organizationUrl: string) {
       if (wiql.includes("ORDER BY [System.ChangedDate] DESC"))
         ordered.sort((left, right) => changed(right).localeCompare(changed(left)));
       if (wiql.includes("ORDER BY [System.Id]")) ordered.sort((left, right) => left.id - right.id);
-      const createdByMe = wiql.includes("[System.CreatedBy] = @Me");
       const found = ordered.filter(
         (item) =>
-          // The connection's own queries find only assigned items here; the search for specs the user created doesn't ask.
-          (createdByMe || item.fields["System.AssignedTo"] !== undefined) &&
+          // The connection's own queries find only assigned items here.
+          item.fields["System.AssignedTo"] !== undefined &&
           (!wiql.includes("[System.AssignedTo] = @Me") ||
             (item.fields["System.AssignedTo"] as { id?: string }).id === VIEWER) &&
-          (!createdByMe || (item.fields["System.CreatedBy"] as { id?: string } | undefined)?.id === VIEWER) &&
           typeMatches(wiql, String(item.fields["System.WorkItemType"])) &&
-          specClauseMatches(wiql, String(item.fields["System.WorkItemType"]), String(item.fields["System.Tags"] ?? "")) &&
           stateMatches(wiql, String(item.fields["System.State"] ?? "")) &&
           idMatches(wiql, item.id),
       );

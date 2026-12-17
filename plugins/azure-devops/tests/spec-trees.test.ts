@@ -164,96 +164,58 @@ describe("Azure DevOps spec trees", () => {
     expect(batches(requests).flatMap((batch) => batch.ids)).not.toContain(20);
   });
 
-  it("brings the tree of a spec the user created, found by a WIQL search narrowed to the spec rules", async () => {
+  it("leaves out a spec the user only created, and searches for none (les-cabochons/ajour#1154)", async () => {
     const { requests } = serveFixture(
       fixtureWith(
+        workItem(10, "Feature", mine),
+        workItem(11, "Product Backlog Item", {}, { parent: 10 }),
         workItem(20, "Feature", { "System.CreatedBy": viewer }),
         workItem(21, "Product Backlog Item", {}, { parent: 20 }),
-        workItem(30, "Feature"),
-        workItem(31, "Product Backlog Item", {}, { parent: 30 }),
-        workItem(40, "Product Backlog Item", { "System.CreatedBy": viewer }),
       ),
     );
 
-    const result = await plugin.syncConnection!(
-      connection(),
-      [],
-      { specTrees: { rules: [{ itemTypes: ["Feature"] }, { labels: ["spec"] }] } } as never,
-    );
+    const result = await plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never);
 
-    expect(result.items.map((item) => item.externalId).sort()).toEqual(["20", "21"]);
-    const authored = wiqlQueries(requests).find(({ query }) => query.includes("[System.CreatedBy] = @Me"))!;
-    expect(authored.query).toContain("([System.WorkItemType] IN ('Feature') OR [System.Tags] CONTAINS 'spec')");
-    expect(authored.query).toContain("[System.WorkItemType] NOT IN GROUP 'Microsoft.HiddenCategory'");
-    expect(authored.query).toContain("[System.State] NOT IN ('Closed', 'Done', 'Removed')");
-    expect(authored.query).toContain("ORDER BY [System.Id]");
+    expect(result.items.map((item) => item.externalId).sort()).toEqual(["10", "11"]);
+    expect(wiqlQueries(requests).some(({ query }) => query.includes("[System.CreatedBy]"))).toBe(false);
   });
 
   it("reads types as written for a type rule", async () => {
     serveFixture(
       fixtureWith(
         // Azure DevOps finds "Feature" for "feature", but Ajour reads types as written.
-        workItem(20, "Feature", { "System.CreatedBy": viewer }),
-        workItem(21, "Product Backlog Item", {}, { parent: 20 }),
+        workItem(20, "Feature"),
+        workItem(21, "Product Backlog Item", mine, { parent: 20 }),
       ),
     );
 
     const result = await plugin.syncConnection!(connection(), [], { specTrees: { rules: [{ itemTypes: ["feature"] }] } } as never);
 
-    expect(result.items).toEqual([]);
+    expect(result.items.map((item) => item.externalId)).toEqual(["21"]);
   });
 
   it("reads tags as written for a label rule", async () => {
     serveFixture(
       fixtureWith(
-        workItem(20, "Feature", { "System.CreatedBy": viewer, "System.Tags": "Map; spec" }),
-        workItem(21, "Product Backlog Item", {}, { parent: 20 }),
+        workItem(20, "Feature", { "System.Tags": "Map; spec" }),
+        workItem(21, "Product Backlog Item", mine, { parent: 20 }),
         // Azure DevOps finds "Spec" for "spec", but Ajour reads labels as written.
-        workItem(30, "Feature", { "System.CreatedBy": viewer, "System.Tags": "Spec" }),
-        workItem(31, "Product Backlog Item", {}, { parent: 30 }),
+        workItem(30, "Feature", { "System.Tags": "Spec" }),
+        workItem(31, "Product Backlog Item", mine, { parent: 30 }),
       ),
     );
 
     const result = await plugin.syncConnection!(connection(), [], { specTrees: { rules: [{ labels: ["spec"] }] } } as never);
 
-    expect(result.items.map((item) => item.externalId).sort()).toEqual(["20", "21"]);
+    expect(result.items.map((item) => item.externalId).sort()).toEqual(["20", "21", "31"]);
   });
 
-  it("searches every one of the user's open items for a tree-top rule, a page of 200 at a time by id", async () => {
-    const items = [workItem(5000, "Feature", { "System.CreatedBy": viewer })];
-    items.push(workItem(5001, "Product Backlog Item", {}, { parent: 5000 }));
-    for (let id = 1; id <= 450; id += 1) items.push(workItem(id, "Task", { "System.CreatedBy": viewer }));
-    const { requests } = serveFixture(fixtureWith(...items));
-
-    const result = await plugin.syncConnection!(connection(), [], { specTrees: { rules: [{ treeTop: true }] } } as never);
-
-    expect(result.items.map((item) => item.externalId).sort()).toEqual(["5000", "5001"]);
-    const authored = wiqlQueries(requests).filter(({ query }) => query.includes("[System.CreatedBy] = @Me"));
-    expect(authored.map(({ query }) => /\[System\.Id\] > (\d+)/.exec(query)?.[1])).toEqual(["0", "200", "400"]);
-    expect(authored.every(({ query }) => !query.includes("[System.WorkItemType] IN") && !query.includes("CONTAINS"))).toBe(
-      true,
-    );
-    expect(authored.every(({ top }) => Number(top) === 201)).toBe(true);
-  });
-
-  it("fails the sync when more than 1,000 open items the user created could be specs", async () => {
-    const items = [];
-    for (let id = 1; id <= 1001; id += 1) items.push(workItem(id, "Feature", { "System.CreatedBy": viewer }));
-    serveFixture(fixtureWith(...items));
-
-    await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(
-      /More than 1,000 open work items you created.*The sync was not applied/,
-    );
-  });
-
-  it("brings no tree for a closed spec, whether the user's item is under it or the user created it", async () => {
+  it("brings no tree for a closed spec above the user's item", async () => {
     serveFixture(
       fixtureWith(
         workItem(10, "Feature", { "System.State": "Closed" }),
         workItem(11, "Task", mine, { parent: 10 }),
         workItem(12, "Task", {}, { parent: 10 }),
-        workItem(20, "Feature", { "System.State": "Closed", "System.CreatedBy": viewer }),
-        workItem(21, "Task", {}, { parent: 20 }),
       ),
     );
 
@@ -470,20 +432,6 @@ describe("Azure DevOps spec tree reads that fail or stop", () => {
         ),
         // Item 10 is read first on the walk up: the base read's parents stop at 11.
         { override: (request) => (batchIds(request).includes(10) ? failure : undefined) },
-      );
-
-      await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(
-        new RegExp(failure.json.message),
-      );
-    });
-
-    it(`fails the sync when the read of the specs the user created answers ${failure.status}`, async () => {
-      serveFixture(
-        fixtureWith(
-          workItem(20, "Feature", { "System.CreatedBy": viewer }),
-          workItem(21, "Product Backlog Item", {}, { parent: 20 }),
-        ),
-        { override: (request) => (batchIds(request).includes(20) ? failure : undefined) },
       );
 
       await expect(plugin.syncConnection!(connection(), [], { specTrees: FEATURES } as never)).rejects.toThrow(

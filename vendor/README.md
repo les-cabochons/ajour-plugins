@@ -81,6 +81,13 @@ It was then packed from the `perf/speed-pr-fetch` branch of
 origin/main `837a4d38`, for `getFileContents`: up to 50 file versions read in
 one operation, each answered as `getFileContent` answers it or `unread`.
 
+`ajour-plugin-sdk-0.5.0.tgz` is `@ajour/plugin-sdk` 0.5.0, packed from
+`les-cabochons/ajour` main at commit `41f46094`, the merge of
+les-cabochons/ajour#1110 (les-cabochons/ajour#1101). It adds the
+time sync capability's one option, `timeSync: { notes: true }`, and the
+optional `note` on `TimeSyncEntryValues` and `TimeSyncRemoteEntry`, trimmed,
+at most 4,000 characters. `chronops` uses it.
+
 The SDK is not on npm yet. Plugins install it as a
 `file:../../vendor/ajour-plugin-sdk-<version>.tgz` dev dependency.
 

@@ -21,7 +21,7 @@ import {
   type GraphQLError,
   type PageInfo,
 } from "./github.ts";
-import { anySpecRule, isSpec, rulesFor, specLabels, specTypes, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
+import { anySpecRule, isSpec, rulesFor, type SpecFacts, type SpecTrees } from "./spec-trees.ts";
 
 const SEARCH_PAGE_SIZE = 50;
 const CHANGED_PAGE_SIZE = 100;
@@ -81,8 +81,6 @@ const MAX_TREE_ISSUES = 2000;
  * works through.
  */
 const MAX_TREE_READS = 10_000;
-/** Scope qualifiers per search for the user's specs; more scopes split over several searches. */
-const SCOPES_PER_SEARCH = 20;
 /** GitHub nests sub-issues 8 levels deep; a walk up to a spec stops past this. */
 const MAX_ANCESTOR_DEPTH = 10;
 const MAX_NOTE_LENGTH = 4000;
@@ -1005,13 +1003,8 @@ async function fetchAssignedAndClosed(
 /** An issue's reference as a key: repository names compare without case. */
 const refKey = (repository: string, number: number) => `${repository.toLowerCase()}#${number}`;
 
-/** An issue as the search for the viewer's specs reads it: what a spec rule needs. */
-type SpecCandidate = Pick<GitHubIssue, "id" | "url" | "state" | "repository" | "labels" | "issueType" | "subIssuesSummary"> & {
-  parent?: { url: string } | null;
-};
-
 /** What a spec rule reads of an issue. */
-function specFacts(issue: SpecCandidate): SpecFacts {
+function specFacts(issue: GitHubIssue): SpecFacts {
   return {
     repository: issue.repository.nameWithOwner,
     type: typeOf(issue),
@@ -1046,11 +1039,12 @@ function nodesPerSubIssue(features: IssueRead) {
 /**
  * The spec trees in scope (les-cabochons/ajour#1076, Ajour's ADR 0036): every
  * issue under each open spec of a repository in scope, at any depth, the
- * specs included. A spec is in scope when it is assigned to the viewer, is
- * the spec of an assigned issue (its nearest issue up the parents that is
- * one), or was created by the viewer. An issue Ajour created through its
- * MCP server (`scope.created`, ajour#1091) is in scope too, read by name,
- * whatever the rules say: a spec just created has no sub-issue yet, so it
+ * specs included. A spec is in scope when it is assigned to the viewer, or
+ * is the spec of an assigned issue (its nearest issue up the parents that
+ * is one). A spec the viewer created but has no issue in stays out
+ * (ajour#1154). An issue Ajour created through its MCP server
+ * (`scope.created`, ajour#1091) is in scope too, read by name, whatever
+ * the rules say: a spec just created has no sub-issue yet, so it
  * is no tree top, and nobody has it. A sub-issue in a repository the
  * connection leaves out stays out, with its own sub-issues. The spec's own
  * parent is not in its tree: it comes as context. Besides the tree, it
@@ -1137,18 +1131,6 @@ async function fetchSpecTrees(
     frontier = next;
   }
 
-  // The viewer's own specs, read whole only once they turn out to be specs.
-  const authored = (await searchAuthoredIssues(client, config, scope, features)).filter(
-    (issue) =>
-      !specs.has(issue.url) &&
-      repositoryInScope(config, issue.repository.nameWithOwner) &&
-      isSpec(scope, specFacts(issue)),
-  );
-  const authoredRefs = authored.flatMap((issue) => parseIssueUrl(config, issue.url) ?? []);
-  for (const issue of await readByName(authoredRefs)) {
-    if (isSpec(scope, specFacts(issue))) addSpec(issue);
-  }
-
   // Down each tree, a level at a time. Only the open issues and the closed
   // ones Ajour tracks are returned, so only they count against
   // MAX_TREE_ISSUES; every issue read counts against MAX_TREE_READS.
@@ -1224,85 +1206,6 @@ function treeBatches(level: GitHubIssue[], nodesPerSubIssue: number) {
   }
   if (batch.ids.length > 0) batches.push(batch);
   return batches;
-}
-
-const SPEC_SEARCH_PAGE_SIZE = 100;
-
-/** The search for the viewer's specs: only what a spec rule reads, no body. */
-function specSearchQuery(features: IssueFeatures) {
-  return `query($q: String!, $after: String) {
-  search(type: ISSUE, query: $q, first: ${SPEC_SEARCH_PAGE_SIZE}, after: $after) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes { ... on Issue { id url state repository { nameWithOwner } labels(first: ${ISSUE_LABELS}) { nodes { name color } } ${typeField(features)} parent { url } subIssuesSummary { total } } }
-  }
-}`;
-}
-
-/**
- * The searches for the viewer's own open issues: narrowed to the specs'
- * labels when every rule is a label rule, or to their types when every rule
- * is a type rule, and to the repositories and owners of the connection's
- * "Only these" list. An owner is searched with `user:`, which GitHub reads
- * for an organization too. A long list splits over several searches, each
- * with up to `SCOPES_PER_SEARCH` scopes: GitHub.com takes far more, but
- * Enterprise Server documents tighter limits on a search's length. "Never
- * these" is applied to the results, as for assigned issues. Null when no
- * rule could match an issue the search finds.
- */
-function authoredSearches(config: GitHubConfig, scope: SpecTrees, features: IssueFeatures) {
-  const labels = specLabels(scope);
-  const types = features.types ? specTypes(scope) : undefined;
-  if (labels?.length === 0 || types?.length === 0) return null;
-  const base = [
-    "is:issue is:open author:@me archived:false sort:updated-desc",
-    ...(labels ? [`label:${labels.map((label) => JSON.stringify(label)).join(",")}`] : []),
-    ...(types ?? []).map((type) => `type:${JSON.stringify(type)}`),
-  ].join(" ");
-  const scopes = config.include.map((entry) =>
-    entry.repository ? `repo:${entry.owner}/${entry.repository}` : `user:${entry.owner}`,
-  );
-  if (scopes.length === 0) return [base];
-  const searches: string[] = [];
-  for (let start = 0; start < scopes.length; start += SCOPES_PER_SEARCH) {
-    searches.push([base, ...scopes.slice(start, start + SCOPES_PER_SEARCH)].join(" "));
-  }
-  return searches;
-}
-
-/**
- * The open issues the viewer created that a spec rule could match (see
- * `authoredSearches`). Past GitHub search's 1,000 results for one search
- * the sync fails, as the search for assigned issues does: leaving the older
- * ones out would drop their trees, which Ajour would archive.
- */
-async function searchAuthoredIssues(
-  client: GitHubClient,
-  config: GitHubConfig,
-  scope: SpecTrees,
-  features: IssueFeatures,
-) {
-  const issues: SpecCandidate[] = [];
-  const tooMany = () =>
-    new Error(
-      'More than 1,000 open issues you created match the specs, GitHub search\'s limit. Narrow the connection with "Only these organizations or repositories", or turn off the process profile. The sync was not applied.',
-    );
-  for (const q of authoredSearches(config, scope, features) ?? []) {
-    let after: string | null = null;
-    let done = false;
-    for (let page = 0; page < MAX_SEARCH_RESULTS / SPEC_SEARCH_PAGE_SIZE && !done; page += 1) {
-      const data = await client.query<{
-        search: { issueCount: number; pageInfo: PageInfo; nodes: (SpecCandidate | Record<string, never>)[] };
-      }>(specSearchQuery(features), { q, after });
-      if (data.search.issueCount > MAX_SEARCH_RESULTS) throw tooMany();
-      issues.push(...data.search.nodes.filter((node): node is SpecCandidate => "id" in node));
-      after = nextCursor(data.search.pageInfo, after);
-      done = !after;
-    }
-    if (!done) throw tooMany();
-  }
-  // Searches of an owner and of one of its repositories find the same issues.
-  return [...new Map(issues.map((issue) => [issue.url, issue])).values()];
 }
 
 /**

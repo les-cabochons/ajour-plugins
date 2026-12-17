@@ -19,7 +19,7 @@ interface FakeIssue {
   state?: "OPEN" | "CLOSED";
   /** The assignee's login; "me" is the viewer. */
   assignee?: string;
-  /** The author's login; "me" is the viewer. */
+  /** The author's login; "me" is the viewer. No query reads it: being the author brings no tree (ajour#1154). */
   author?: string;
   labels?: string[];
   type?: string;
@@ -141,25 +141,6 @@ function gitHubWith(
       const q = String(call.variables.q);
       const open = issues.filter((issue) => (issue.state ?? "OPEN") === "OPEN");
       if (q.includes("assignee:@me")) return search(open.filter((issue) => issue.assignee === "me"));
-      if (q.includes("author:@me")) {
-        const labels = /label:(\S+)/.exec(q)?.[1]?.split(",").map((name) => JSON.parse(name) as string);
-        const types = [...q.matchAll(/type:("[^"]*")/g)].map((match) => JSON.parse(match[1]!) as string);
-        const repos = [...q.matchAll(/repo:(\S+)/g)].map((match) => match[1]!);
-        const owners = [...q.matchAll(/user:(\S+)/g)].map((match) => match[1]!);
-        const inScope = (repository: string) =>
-          (repos.length === 0 && owners.length === 0) ||
-          repos.includes(repository) ||
-          owners.includes(repository.split("/")[0]!);
-        return search(
-          open.filter(
-            (issue) =>
-              issue.author === "me" &&
-              inScope(issue.repository ?? "acme/api") &&
-              (!labels || issue.labels?.some((label) => labels.includes(label))) &&
-              (types.length === 0 || types.includes(issue.type ?? "")),
-          ),
-        );
-      }
       throw new Error(`Unexpected search: ${q}`);
     }
     if (call.query.includes("nodes(ids") && !call.query.includes("subIssues(")) {
@@ -269,25 +250,19 @@ describe("spec trees in a full sync", () => {
     expect(subIssueReads).toEqual(["I_20", "I_21"]);
   });
 
-  it("brings the tree of a spec the user created, searching only for the specs' labels", async () => {
+  it("leaves out a spec the user created when it isn't theirs and holds none of their issues (ajour#1154)", async () => {
     const calls = gitHubWith([
-      { number: 30, author: "me", labels: ["wayfinder:map"] },
+      // A tree top the user wrote: the rule matches it, but nothing ties the user to it.
+      { number: 30, author: "me" },
       { number: 31, parent: 30, assignee: "maya" },
-      { number: 32, author: "me" },
-      { number: 33, parent: 32, assignee: "maya" },
+      { number: 40, assignee: "me" },
     ]);
 
-    const result = await syncIssues(config, connection, [], {
-      specTrees: { rules: [{ labels: ["wayfinder:map"] }] },
-    });
+    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
 
-    expect(sourceIds(result.items)).toEqual([30, 31]);
-    const authored = calls.find((call) => String(call.variables.q).includes("author:@me"));
-    expect(authored?.variables.q).toBe(
-      'is:issue is:open author:@me archived:false sort:updated-desc label:"wayfinder:map"',
-    );
-    // The search reads what a spec rule needs; only the specs are read whole.
-    expect(authored?.query).not.toContain("body");
+    expect(sourceIds(result.items)).toEqual([40]);
+    expect(result.contextItems).toEqual([]);
+    expect(calls.some((call) => String(call.variables.q ?? "").includes("author:@me"))).toBe(false);
   });
 
   it("keeps the issues Ajour created through its MCP server, with their trees, whatever the rules say (ajour#1091)", async () => {
@@ -480,7 +455,6 @@ describe("spec trees in a full sync", () => {
       specTrees: { rules: [{ treeTop: true }] },
     });
 
-    expect(calls.some((call) => String(call.variables.q ?? "").includes("author:@me"))).toBe(false);
     expect(calls.some((call) => call.query.includes("subIssues(") && call.query.includes("body"))).toBe(false);
   });
 
@@ -606,44 +580,20 @@ describe("reads of spec trees that fail", () => {
     ).rejects.toThrow(/status 502|secondary rate limit/);
   });
 
-  it.each([
-    ["GitHub is unavailable", unavailable],
-    ["GitHub limits the rate", rateLimited],
-  ])("fails the sync when a spec the user created can't be read because %s", async (_, failure) => {
-    gitHubWith(
-      [
-        { number: 30, author: "me" },
-        { number: 31, parent: 30 },
-      ],
-      { answer: (call) => (isRead(call, 30) ? failure() : undefined) },
-    );
-
-    await expect(
-      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
-    ).rejects.toThrow(/status 502|secondary rate limit/);
-  });
-
-  it("skips a parent in a repository the token can't see, and a spec of the user's that is gone", async () => {
+  it("skips a parent in a repository the token can't see", async () => {
     gitHubWith(
       [
         { number: 40, parent: 41, assignee: "me" },
         { number: 41, repository: "secret/vault" },
-        { number: 30, author: "me" },
-        { number: 31, parent: 30 },
-        { number: 32, author: "me" },
-        { number: 33, parent: 32 },
       ],
       {
         answer: (call, answered) => {
           const hidden = aliasOf(call, 41);
-          const gone = aliasOf(call, 32);
-          if (!hidden && !gone) return undefined;
+          if (!hidden) return undefined;
           const data = answered() as Record<string, unknown>;
-          if (hidden) data[hidden] = null;
-          if (gone) data[gone] = { issue: null };
+          data[hidden] = null;
           return new PartialAnswer(data, [
-            ...(hidden ? [{ type: "NOT_FOUND", path: [hidden], message: "Could not resolve to a Repository." }] : []),
-            ...(gone ? [{ type: "NOT_FOUND", path: [gone, "issue"], message: "Could not resolve to an Issue." }] : []),
+            { type: "NOT_FOUND", path: [hidden], message: "Could not resolve to a Repository." },
           ]);
         },
       },
@@ -651,95 +601,7 @@ describe("reads of spec trees that fail", () => {
 
     const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
 
-    expect(sourceIds(result.items)).toEqual([40, 30, 31]);
-  });
-});
-
-describe("the search for the user's own specs", () => {
-  const authoredQueries = (calls: GraphQLCall[]) =>
-    calls.flatMap((call) => {
-      const q = String(call.variables.q ?? "");
-      return q.includes("author:@me") ? [q] : [];
-    });
-
-  it("reads every issue the user created when a rule needs the tree's shape, and finds trees by it", async () => {
-    const calls = gitHubWith([
-      { number: 30, author: "me" },
-      { number: 31, parent: 30, assignee: "maya" },
-      { number: 32, author: "me" },
-    ]);
-
-    const result = await syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } });
-
-    expect(sourceIds(result.items)).toEqual([30, 31]);
-    expect(authoredQueries(calls)).toEqual(["is:issue is:open author:@me archived:false sort:updated-desc"]);
-  });
-
-  it("keeps to the connection's repositories and owners, and to the specs' types", async () => {
-    const scoped = buildGitHubConfig(pluginConnection({ include: "acme/api, globex" }));
-    const calls = gitHubWith([
-      { number: 30, author: "me", type: "Epic" },
-      { number: 31, parent: 30 },
-      { number: 32, author: "me", type: "Epic", repository: "globex/site" },
-      { number: 33, author: "me", type: "Epic", repository: "initech/tps" },
-      { number: 34, parent: 33 },
-      { number: 35, author: "me", type: "Bug" },
-      { number: 36, parent: 35 },
-    ]);
-
-    const result = await syncIssues(scoped, connection, [], {
-      specTrees: { rules: [{ itemTypes: ["Epic", "User Story"] }] },
-    });
-
-    expect(sourceIds(result.items)).toEqual([30, 32, 31]);
-    expect(authoredQueries(calls)).toEqual([
-      'is:issue is:open author:@me archived:false sort:updated-desc type:"Epic" type:"User Story" repo:acme/api user:globex',
-    ]);
-  });
-
-  it("splits a long list of repositories over several searches", async () => {
-    const include = Array.from({ length: 25 }, (_, index) => `acme/repo-${index}`).join(",");
-    const calls = gitHubWith([]);
-
-    await syncIssues(buildGitHubConfig(pluginConnection({ include })), connection, [], {
-      specTrees: { rules: [{ treeTop: true }] },
-    });
-
-    const queries = authoredQueries(calls);
-    expect(queries).toHaveLength(2);
-    expect(queries.map((q) => q.match(/repo:/g)?.length)).toEqual([20, 5]);
-  });
-
-  it("reads a spec that two of the searches find only once", async () => {
-    const include = ["acme", ...Array.from({ length: 19 }, (_, index) => `globex/repo-${index}`), "acme/api"].join(",");
-    const calls = gitHubWith([
-      { number: 30, author: "me" },
-      { number: 31, parent: 30 },
-    ]);
-
-    const result = await syncIssues(buildGitHubConfig(pluginConnection({ include })), connection, [], {
-      specTrees: { rules: [{ treeTop: true }] },
-    });
-
-    expect(sourceIds(result.items)).toEqual([30, 31]);
-    expect(authoredQueries(calls)).toHaveLength(2);
-    const reads = calls.flatMap((call) =>
-      Object.keys(call.variables).filter((name) => /^n\d+$/.test(name) && call.variables[name] === 30),
-    );
-    expect(reads).toHaveLength(1);
-  });
-
-  it("fails the sync past GitHub search's 1,000 results, as the search for assigned issues does", async () => {
-    gitHubWith([], {
-      answer: (call) =>
-        String(call.variables.q ?? "").includes("author:@me")
-          ? { search: { issueCount: 1001, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } }
-          : undefined,
-    });
-
-    await expect(
-      syncIssues(config, connection, [], { specTrees: { rules: [{ treeTop: true }] } }),
-    ).rejects.toThrow("More than 1,000 open issues you created");
+    expect(sourceIds(result.items)).toEqual([40]);
   });
 });
 

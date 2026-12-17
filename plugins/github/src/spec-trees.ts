@@ -81,23 +81,3 @@ export function isSpec(scope: SpecTrees, issue: SpecFacts): boolean {
 export function anySpecRule(scope: SpecTrees): boolean {
   return scope.rules.length > 0 || Object.values(scope.projects ?? {}).some((rules) => rules.length > 0);
 }
-
-/**
- * The labels a search for the user's specs can narrow to, when every rule
- * is a label rule; undefined when some rule needs every issue read.
- */
-export function specLabels(scope: SpecTrees): string[] | undefined {
-  const rules = [scope.rules, ...Object.values(scope.projects ?? {})].flat();
-  if (rules.some((rule) => !("labels" in rule))) return undefined;
-  return [...new Set(rules.flatMap((rule) => ("labels" in rule ? rule.labels : [])))];
-}
-
-/**
- * The issue types a search for the user's specs can narrow to, when every
- * rule is a type rule; undefined when some rule needs every issue read.
- */
-export function specTypes(scope: SpecTrees): string[] | undefined {
-  const rules = [scope.rules, ...Object.values(scope.projects ?? {})].flat();
-  if (rules.some((rule) => !("itemTypes" in rule))) return undefined;
-  return [...new Set(rules.flatMap((rule) => ("itemTypes" in rule ? rule.itemTypes : [])))];
-}

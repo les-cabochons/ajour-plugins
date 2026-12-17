@@ -344,9 +344,11 @@ The manifest declares `specTrees` (les-cabochons/ajour#1076, Ajour's ADR
 0036). With a process profile on, Ajour sends the spec rules of the profiles
 on, per repository, and a full sync also returns the whole tree of each spec
 in scope as backlog items, whoever has its issues. A spec is in scope when it
-is open, in a repository the connection reads, and it is assigned to you, is
-the spec of an issue assigned to you (the nearest issue up its parents that
-is a spec), or was created by you. Ajour also sends the issues an agent
+is open, in a repository the connection reads, and it is assigned to you or
+is the spec of an issue assigned to you (the nearest issue up its parents
+that is a spec). Creating a spec does not put it in scope. A spec you
+created that is not assigned to you, with none of your issues under it,
+stays out (les-cabochons/ajour#1154). Ajour also sends the issues an agent
 created through its MCP server on the connection (`created`, ajour#1091):
 the plugin reads them by name, once (one assigned to you comes from the
 search, and a closed one also serves as the closed tracked issue Ajour
@@ -358,16 +360,9 @@ organization turns on SAML or an IP allow list, is left out like one it
 can't see. An issue read or asked for by name once in a sync isn't asked for
 again: not while walking up the parents, nor as a closed tracked issue.
 
-The plugin walks up the parents of your issues, then searches `author:@me`
-for your open issues: narrowed to the specs' labels when every rule is a
-label rule, or to their types (`type:`) when every rule is a type rule, and
-to the repositories (`repo:`) and owners (`user:`, which GitHub reads for
-an organization too) in "Only these organizations or repositories". A list
-of more than 20 splits over several searches: GitHub.com takes far longer
-searches, but Enterprise Server documents tighter limits on a search's
-length. "Never these" applies to the results. It then reads the sub-issues a
-level at a time, about a hundred sub-issues per query and the sub-issues of
-at most 40 issues. Each query asks for as many sub-issues per issue as the
+The plugin walks up the parents of your issues to their specs, then reads
+the sub-issues a level at a time, about a hundred sub-issues per query and
+the sub-issues of at most 40 issues. Each query asks for as many sub-issues per issue as the
 most any of its issues has, since GitHub charges the rate limit as if every
 list came full, and holds as many issues as keep it inside GitHub's limit of
 500,000 nodes, counted from what it asks for. A query of 40 parents asking
@@ -381,13 +376,12 @@ it as done.
 
 Every tree comes whole or the sync fails, since Ajour reads an issue missing
 from a full sync as one that left its tree, and archives it. So the sync
-fails, and applies nothing, when a read of a parent or of one of your specs
-fails for any reason but the token not seeing the issue (GitHub answering
-it not found or forbidden); when the trees hold
+fails, and applies nothing, when a read of a parent or of an issue an agent
+created fails for any reason but the token not seeing the issue (GitHub
+answering it not found or forbidden); when the trees hold
 more than 2,000 issues to return (open, or closed and tracked); when they
-hold more than 10,000 issues read, closed ones included; when the result is
-too large for Ajour; or when more than 1,000 open issues you created match a
-search, GitHub search's limit. After a failed full sync Ajour's last full
+hold more than 10,000 issues read, closed ones included; or when the
+result is too large for Ajour. After a failed full sync Ajour's last full
 sync time stays where it was, so every sync that comes due is a full sync
 again, and the changed-since checks stop: until the trees fit, or you turn
 the process profile off, the connection does not sync at all
